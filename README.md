@@ -1,52 +1,246 @@
 # DocuQuery
 
-RAG system built from scratch — no LangChain, no LlamaIndex.
+A RAG (Retrieval-Augmented Generation) system built from scratch — no LangChain, no LlamaIndex. Raw pgvector, sentence-transformers, and Groq.
+
+## How it works
+
+```
+User question
+      │
+      ▼
+Embed query          ← sentence-transformers/all-MiniLM-L6-v2 (384-dim)
+      │
+      ▼
+Cosine search        ← pgvector ivfflat index over 499 chunks
+      │
+      ▼
+Top-5 chunks stuffed into prompt
+      │
+      ▼
+Groq llama-3.3-70b-versatile generates answer with citations
+      │
+      ▼
+JSON response: { answer, sources[] }
+```
+
+The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics.
 
 ## Stack
-- **Vector DB**: pgvector (PostgreSQL)
-- **Embeddings**: `sentence-transformers/all-MiniLM-L6-v2` (384-dim)
-- **LLM**: Groq `llama-3.3-70b-versatile`
-- **API**: FastAPI
+
+| Component | Choice | Why |
+|---|---|---|
+| Vector DB | pgvector (PostgreSQL) | No new service; extends existing Postgres knowledge |
+| Embeddings | `all-MiniLM-L6-v2` (384-dim) | Free, runs on CPU, fast |
+| LLM | Groq `llama-3.3-70b-versatile` | Free API, low latency |
+| API | FastAPI | Clean async, auto docs at `/docs` |
+| PDF parsing | pypdf | Lightweight, no Java dependency |
+
+## Prerequisites
+
+- Python 3.10+
+- Docker (for pgvector)
+- A Groq API key — get one free at [console.groq.com](https://console.groq.com)
 
 ## Setup
 
+### 1. Clone and enter the project
+
 ```bash
-# 1. Start pgvector
+git clone <your-repo-url>
+cd docuquery
+```
+
+### 2. Start pgvector
+
+```bash
 docker compose up -d
-
-# 2. Create venv and install
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-
-# 3. Copy env
-cp .env.example .env   # add your GROQ_API_KEY
-
-# 4. Download papers
-python scripts/download_papers.py
-
-# 5. Ingest
-python scripts/ingest.py
-
-# 6. Start API
-uvicorn app.main:app --reload
 ```
 
-## Query
+This runs `pgvector/pgvector:pg16` on port 5432. The `db/init.sql` init script creates the `chunks` table and an ivfflat cosine index automatically on first start.
+
+Verify it's healthy:
+```bash
+docker compose ps
+```
+
+### 3. Create virtualenv and install dependencies
 
 ```bash
-curl -X POST http://localhost:8000/query \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is the attention mechanism?"}'
+python3 -m venv venv
+source venv/bin/activate       # Windows: venv\Scripts\activate
+
+# Install CPU-only torch first to avoid a 900MB CUDA download
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+pip install -r requirements.txt
 ```
 
-## Sub-Projects
+### 4. Configure environment
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and set your Groq API key:
+
+```
+GROQ_API_KEY=gsk_...
+DATABASE_URL=postgresql://docuquery:docuquery@localhost:5432/docuquery
+```
+
+### 5. Download the papers
+
+```bash
+python scripts/download_papers.py
+```
+
+Downloads 5 arXiv PDFs to `data/pdfs/`:
+
+| Paper | arXiv ID |
+|---|---|
+| Attention Is All You Need | 1706.03762 |
+| RAG — Retrieval-Augmented Generation | 2005.11401 |
+| FlashAttention | 2205.14135 |
+| LoRA | 2106.09685 |
+| Dense Passage Retrieval | 2004.04906 |
+
+### 6. Ingest into pgvector
+
+```bash
+python scripts/ingest.py
+```
+
+This will:
+- Extract text from each PDF page with pypdf
+- Chunk into 1000-char segments with 200-char overlap
+- Embed each chunk with `all-MiniLM-L6-v2` (downloads ~90MB on first run)
+- Write chunks + embeddings to pgvector
+
+Expected output:
+```
+Loading embedding model sentence-transformers/all-MiniLM-L6-v2 ...
+Connecting to database ...
+Ingesting attention_is_all_you_need.pdf ... 59 chunks
+Ingesting dpr_dense_passage_retrieval.pdf ... 76 chunks
+Ingesting flashattention.pdf ... 153 chunks
+Ingesting lora.pdf ... 115 chunks
+Ingesting rag_retrieval_augmented_generation.pdf ... 96 chunks
+
+Done. 499 chunks total across 5 document(s).
+```
+
+To re-ingest a single file:
+```bash
+python scripts/ingest.py data/pdfs/attention_is_all_you_need.pdf
+```
+
+### 7. Start the API
+
+```bash
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+The server loads the embedding model on startup (~5 seconds). Once you see `Ready.` it's accepting requests.
+
+Interactive API docs: [http://localhost:8000/docs](http://localhost:8000/docs)
+
+## API
+
+### `POST /query`
+
+Ask a question against the ingested documents.
+
+**Request**
+```json
+{
+  "question": "What is the attention mechanism?",
+  "top_k": 5
+}
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `question` | string | required | Natural language question |
+| `top_k` | int | 5 | Number of chunks to retrieve |
+
+**Response**
+```json
+{
+  "answer": "The attention mechanism is self-attention, relating different positions of a single sequence to compute a representation [4].",
+  "sources": [
+    {
+      "document_name": "attention_is_all_you_need",
+      "page_num": 2,
+      "chunk_text": "In the Transformer this is reduced to a constant number of operations..."
+    }
+  ]
+}
+```
+
+**Example with curl**
+```bash
+curl -s -X POST http://localhost:8000/query \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How does LoRA reduce trainable parameters?"}' \
+  | python3 -m json.tool
+```
+
+### `GET /health`
+
+```bash
+curl http://localhost:8000/health
+# {"status": "ok"}
+```
+
+## Project structure
+
+```
+docuquery/
+├── app/
+│   └── main.py           # FastAPI app — /query and /health endpoints
+├── scripts/
+│   ├── download_papers.py # Fetch 5 arXiv PDFs via httpx
+│   └── ingest.py          # PDF → chunks → embeddings → pgvector
+├── db/
+│   └── init.sql           # Creates chunks table + ivfflat index
+├── data/
+│   └── pdfs/              # Downloaded PDFs (gitignored)
+├── docker-compose.yml     # pgvector/pgvector:pg16 container
+├── requirements.txt
+└── .env                   # GROQ_API_KEY + DATABASE_URL (gitignored)
+```
+
+## Troubleshooting
+
+**`disk quota exceeded` during pip install**
+The CUDA version of torch is ~900MB. Install CPU-only torch first:
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+```
+If pip cache is already full: `pip cache purge`
+
+**`permission denied` on docker without sudo**
+Add yourself to the docker group and start a new shell:
+```bash
+sudo usermod -aG docker $USER
+# log out and back in, then:
+docker compose up -d
+```
+
+**`No chunks found. Did you run ingest?`**
+Run `python scripts/ingest.py` before starting the API.
+
+**Embedding model downloads on every run**
+It doesn't — it caches to `~/.cache/huggingface/` after the first download.
+
+## Sub-projects roadmap
 
 | # | Name | Status |
 |---|------|--------|
-| 1 | Basic RAG end-to-end | ✅ |
-| 2 | Chunking experimentation | — |
-| 3 | Hybrid search | — |
-| 4 | Reranking | — |
-| 5 | Evaluation pipeline | — |
-| 6 | Production polish | — |
-| 7 | ColBERT v2 | — |
+| 1 | Basic RAG end-to-end | ✅ Done |
+| 2 | Chunking experimentation (fixed / recursive / semantic) | — |
+| 3 | Hybrid search (BM25 + vector + RRF) | — |
+| 4 | Reranking (bge-reranker-base) | — |
+| 5 | Evaluation pipeline (RAGAS + calibrated judge) | — |
+| 6 | Production polish (streaming, citations, Redis cache) | — |
+| 7 | ColBERT v2 via RAGatouille | — |
