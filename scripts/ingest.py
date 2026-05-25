@@ -2,8 +2,12 @@
 Ingest PDFs into pgvector.
 
 Usage:
-    python scripts/ingest.py                  # ingest all PDFs in data/pdfs/
-    python scripts/ingest.py path/to/file.pdf # ingest one file
+    python scripts/ingest.py                           # fixed strategy, all PDFs
+    python scripts/ingest.py --strategy recursive      # recursive chunking
+    python scripts/ingest.py --strategy semantic       # semantic chunking
+    python scripts/ingest.py --strategy all            # run all 3 strategies
+    python scripts/ingest.py path/to/file.pdf          # single file, fixed
+    python scripts/ingest.py --strategy recursive path/to/file.pdf
 """
 import os
 import sys
@@ -18,9 +22,11 @@ from pgvector.psycopg2 import register_vector
 from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
 
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 200
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+from app.chunkers import fixed_chunks, recursive_chunks, semantic_chunks
+
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+STRATEGIES = ["fixed", "recursive", "semantic"]
 
 
 def get_db():
@@ -30,31 +36,32 @@ def get_db():
 
 
 def extract_pages(pdf_path: pathlib.Path) -> list[tuple[int, str]]:
-    """Return list of (page_num, text) for each page."""
     reader = PdfReader(str(pdf_path))
     pages = []
     for i, page in enumerate(reader.pages, start=1):
-        text = page.extract_text() or ""
-        text = text.replace("\x00", "").strip()
+        text = (page.extract_text() or "").replace("\x00", "").strip()
         if text:
             pages.append((i, text))
     return pages
 
 
-def chunk_text(text: str, page_num: int) -> list[dict]:
-    """Fixed-size chunks with overlap."""
-    chunks = []
-    start = 0
-    while start < len(text):
-        end = start + CHUNK_SIZE
-        chunk = text[start:end]
-        if chunk.strip():
-            chunks.append({"text": chunk, "page_num": page_num})
-        start += CHUNK_SIZE - CHUNK_OVERLAP
-    return chunks
+def chunk_page(text: str, page_num: int, strategy: str, model: SentenceTransformer) -> list[dict]:
+    if strategy == "fixed":
+        return fixed_chunks(text, page_num)
+    elif strategy == "recursive":
+        return recursive_chunks(text, page_num)
+    elif strategy == "semantic":
+        return semantic_chunks(text, page_num, model)
+    else:
+        raise ValueError(f"Unknown strategy: {strategy}")
 
 
-def ingest_pdf(pdf_path: pathlib.Path, model: SentenceTransformer, conn) -> int:
+def ingest_pdf(
+    pdf_path: pathlib.Path,
+    strategy: str,
+    model: SentenceTransformer,
+    conn,
+) -> int:
     doc_name = pdf_path.stem
     pages = extract_pages(pdf_path)
     if not pages:
@@ -63,35 +70,52 @@ def ingest_pdf(pdf_path: pathlib.Path, model: SentenceTransformer, conn) -> int:
 
     all_chunks = []
     for page_num, page_text in pages:
-        all_chunks.extend(chunk_text(page_text, page_num))
+        all_chunks.extend(chunk_page(page_text, page_num, strategy, model))
 
     texts = [c["text"] for c in all_chunks]
     embeddings = model.encode(texts, show_progress_bar=False, batch_size=64)
 
     cur = conn.cursor()
-    # Remove existing chunks for this document so re-ingestion is idempotent
-    cur.execute("DELETE FROM chunks WHERE document_name = %s", (doc_name,))
-
+    cur.execute(
+        "DELETE FROM chunks WHERE document_name = %s AND strategy = %s",
+        (doc_name, strategy),
+    )
     for chunk, emb in zip(all_chunks, embeddings):
         cur.execute(
-            "INSERT INTO chunks (document_name, chunk_text, embedding, page_num) VALUES (%s, %s, %s, %s)",
-            (doc_name, chunk["text"], emb.tolist(), chunk["page_num"]),
+            """INSERT INTO chunks (document_name, chunk_text, embedding, page_num, strategy)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (doc_name, chunk["text"], emb.tolist(), chunk["page_num"], strategy),
         )
     conn.commit()
     cur.close()
     return len(all_chunks)
 
 
+def run_strategy(strategy: str, paths: list[pathlib.Path], model: SentenceTransformer, conn):
+    print(f"\n── strategy: {strategy} ──")
+    total = 0
+    for path in paths:
+        print(f"  {path.name} ...", end=" ", flush=True)
+        n = ingest_pdf(path, strategy, model, conn)
+        print(f"{n} chunks")
+        total += n
+    print(f"  total: {total} chunks")
+    return total
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--strategy",
+        choices=STRATEGIES + ["all"],
+        default="fixed",
+        help="Chunking strategy (default: fixed)",
+    )
     parser.add_argument("pdfs", nargs="*", help="PDF paths (default: data/pdfs/*.pdf)")
     args = parser.parse_args()
 
     pdf_dir = pathlib.Path(__file__).parent.parent / "data" / "pdfs"
-    if args.pdfs:
-        paths = [pathlib.Path(p) for p in args.pdfs]
-    else:
-        paths = sorted(pdf_dir.glob("*.pdf"))
+    paths = [pathlib.Path(p) for p in args.pdfs] if args.pdfs else sorted(pdf_dir.glob("*.pdf"))
 
     if not paths:
         print("No PDFs found. Run scripts/download_papers.py first.")
@@ -103,15 +127,12 @@ def main():
     print("Connecting to database ...")
     conn = get_db()
 
-    total = 0
-    for path in paths:
-        print(f"Ingesting {path.name} ...", end=" ", flush=True)
-        n = ingest_pdf(path, model, conn)
-        print(f"{n} chunks")
-        total += n
+    strategies_to_run = STRATEGIES if args.strategy == "all" else [args.strategy]
+    for strategy in strategies_to_run:
+        run_strategy(strategy, paths, model, conn)
 
     conn.close()
-    print(f"\nDone. {total} chunks total across {len(paths)} document(s).")
+    print("\nDone.")
 
 
 if __name__ == "__main__":
