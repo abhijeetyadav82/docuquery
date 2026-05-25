@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pypdf
+sentence-transformers
+psycopg2-binary
+pgvector
+python-dotenv
+groq
+arxiv
+httpx
+pydantic
