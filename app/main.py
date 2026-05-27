@@ -1,4 +1,4 @@
-"""DocuQuery FastAPI app — SP3: hybrid search (vector + BM25 + RRF)."""
+"""DocuQuery FastAPI app — SP4: hybrid search + cross-encoder reranking."""
 import os
 import pathlib
 from contextlib import asynccontextmanager
@@ -11,15 +11,17 @@ load_dotenv(pathlib.Path(__file__).parent.parent / ".env")
 import psycopg2
 from pgvector.psycopg2 import register_vector
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import SentenceTransformer, CrossEncoder
 from groq import Groq
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+RERANK_MODEL = "BAAI/bge-reranker-base"
 LLM_MODEL = "llama-3.3-70b-versatile"
 TOP_K = 5
-CANDIDATE_POOL = 50   # candidates per method fetched before RRF fusion
+CANDIDATE_POOL = 50    # candidates per method fetched before RRF
+RERANK_CANDIDATES = 25 # pool handed to cross-encoder (post-RRF, pre-rerank)
 STRATEGIES = ["fixed", "recursive", "semantic"]
 RRF_K = 60
 
@@ -30,6 +32,9 @@ _resources: dict = {}
 async def lifespan(app: FastAPI):
     print("Loading embedding model ...")
     _resources["embedder"] = SentenceTransformer(EMBED_MODEL)
+
+    print("Loading reranker model (BAAI/bge-reranker-base, ~280MB on first run) ...")
+    _resources["reranker"] = CrossEncoder(RERANK_MODEL)
 
     print("Connecting to database ...")
     conn = psycopg2.connect(os.environ["DATABASE_URL"])
@@ -69,6 +74,7 @@ class QueryRequest(BaseModel):
     top_k: int = TOP_K
     mode: str = "hybrid"    # vector | keyword | hybrid
     strategy: str = "fixed"
+    rerank: bool = True     # cross-encoder reranking on by default
 
 
 class Source(BaseModel):
@@ -82,6 +88,7 @@ class QueryResponse(BaseModel):
     sources: list[Source]
     mode: str
     strategy: str
+    reranked: bool
 
 
 def retrieve_vector(question: str, k: int, strategy: str) -> list[dict]:
@@ -146,17 +153,32 @@ def rrf(ranked_lists: list[list[dict]], k: int = RRF_K) -> list[dict]:
     return result
 
 
-def retrieve(question: str, top_k: int, mode: str, strategy: str) -> list[dict]:
+def rerank_chunks(question: str, chunks: list[dict], top_k: int) -> list[dict]:
+    reranker: CrossEncoder = _resources["reranker"]
+    pairs = [(question, c["chunk_text"]) for c in chunks]
+    scores = reranker.predict(pairs)
+    ranked = sorted(zip(scores, chunks), key=lambda x: x[0], reverse=True)
+    return [c for _, c in ranked[:top_k]]
+
+
+def retrieve(question: str, top_k: int, mode: str, strategy: str, rerank: bool) -> list[dict]:
+    # When reranking, fetch a larger candidate pool first
+    candidate_k = RERANK_CANDIDATES if rerank else top_k
+
     if mode == "vector":
-        return retrieve_vector(question, top_k, strategy)
+        chunks = retrieve_vector(question, candidate_k, strategy)
     elif mode == "keyword":
-        return retrieve_keyword(question, top_k, strategy)
+        chunks = retrieve_keyword(question, candidate_k, strategy)
     elif mode == "hybrid":
         vec = retrieve_vector(question, CANDIDATE_POOL, strategy)
         kw = retrieve_keyword(question, CANDIDATE_POOL, strategy)
-        return rrf([vec, kw])[:top_k]
+        chunks = rrf([vec, kw])[:candidate_k]
     else:
         raise HTTPException(status_code=400, detail=f"Unknown mode '{mode}'. Use: vector, keyword, hybrid")
+
+    if rerank:
+        return rerank_chunks(question, chunks, top_k)
+    return chunks[:top_k]
 
 
 def build_prompt(question: str, chunks: list[dict]) -> str:
@@ -186,7 +208,7 @@ def query(req: QueryRequest):
     if req.strategy not in STRATEGIES:
         raise HTTPException(status_code=400, detail=f"strategy must be one of {STRATEGIES}")
 
-    chunks = retrieve(req.question, req.top_k, req.mode, req.strategy)
+    chunks = retrieve(req.question, req.top_k, req.mode, req.strategy, req.rerank)
     if not chunks:
         raise HTTPException(status_code=404, detail="No chunks found. Did you run ingest?")
 
@@ -209,7 +231,13 @@ def query(req: QueryRequest):
         for c in chunks
     ]
 
-    return QueryResponse(answer=answer, sources=sources, mode=req.mode, strategy=req.strategy)
+    return QueryResponse(
+        answer=answer,
+        sources=sources,
+        mode=req.mode,
+        strategy=req.strategy,
+        reranked=req.rerank,
+    )
 
 
 @app.get("/health")

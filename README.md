@@ -14,19 +14,25 @@ Embed query          ← sentence-transformers/all-MiniLM-L6-v2 (384-dim)
       │
       ├──── BM25 search     ← rank_bm25, in-memory index (top-50 candidates)
       │
-      └──── RRF fusion      ← Reciprocal Rank Fusion (k=60) → top-5
+      └──── RRF fusion      ← Reciprocal Rank Fusion (k=60) → top-25
                   │
                   ▼
-     Top-5 chunks stuffed into prompt
+     Cross-encoder reranker ← BAAI/bge-reranker-base scores (query, chunk) pairs
+                  │
+                  ▼
+     Top-5 reranked chunks stuffed into prompt
                   │
                   ▼
      Groq llama-3.3-70b-versatile generates answer with citations
                   │
                   ▼
-     JSON response: { answer, sources[], mode, strategy }
+     JSON response: { answer, sources[], mode, strategy, reranked }
 ```
 
-The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics. SP3 adds hybrid retrieval: pure vector search misses exact-match queries ("what does GGUF stand for"); pure keyword misses semantic ones. RRF combines both rankings without tuning per-source weights.
+The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics.
+
+- **SP3** adds hybrid retrieval: pure vector misses exact-match queries; pure keyword misses semantic ones. RRF fuses both rankings without per-source weight tuning.
+- **SP4** adds a two-stage retrieval: a cheap bi-encoder (sentence-transformer) fetches 25 candidates fast; a slower but more accurate cross-encoder (bge-reranker-base) re-scores and re-ranks them. The cross-encoder reads the full (query, chunk) pair together — more accurate than independent embeddings — at the cost of ~1–2s extra latency on 4-core CPU.
 
 ## Stack
 
@@ -167,6 +173,7 @@ Ask a question against the ingested documents.
 | `top_k` | int | 5 | Number of chunks to return |
 | `mode` | string | `hybrid` | `vector`, `keyword`, or `hybrid` |
 | `strategy` | string | `fixed` | Chunking strategy: `fixed`, `recursive`, `semantic` |
+| `rerank` | bool | `true` | Cross-encoder reranking (hybrid top-25 → bge-reranker → top-k) |
 
 **Response**
 ```json
@@ -180,7 +187,8 @@ Ask a question against the ingested documents.
     }
   ],
   "mode": "hybrid",
-  "strategy": "fixed"
+  "strategy": "fixed",
+  "reranked": true
 }
 ```
 
@@ -210,7 +218,8 @@ docuquery/
 │   ├── download_papers.py # Fetch 5 arXiv PDFs via httpx
 │   ├── ingest.py          # PDF → chunks → embeddings → pgvector (--strategy flag)
 │   ├── compare_chunking.py # SP2: compare 3 chunking strategies
-│   └── compare_hybrid.py  # SP3: compare vector / keyword / hybrid search modes
+│   ├── compare_hybrid.py  # SP3: compare vector / keyword / hybrid search modes
+│   └── compare_rerank.py  # SP4: compare hybrid with and without reranking
 ├── db/
 │   ├── init.sql           # Creates chunks table + ivfflat index
 │   └── migrate_sp2.sql    # Adds strategy column (run once after SP1)
@@ -243,6 +252,12 @@ docker compose up -d
 **`No chunks found. Did you run ingest?`**
 Run `python scripts/ingest.py` before starting the API.
 
+**Server startup is slow (~30–60s)**
+SP4 loads two models at startup: `all-MiniLM-L6-v2` (~90MB) and `BAAI/bge-reranker-base` (~280MB). Both are cached to `~/.cache/huggingface/` after first download. Wait for `Ready.` before sending requests.
+
+**Each query takes 1–2s extra with `rerank=true`**
+The cross-encoder scores 25 (query, chunk) pairs sequentially on CPU. This is expected. Pass `"rerank": false` if you need lower latency at the cost of quality.
+
 **Embedding model downloads on every run**
 It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 
@@ -253,7 +268,7 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 1 | Basic RAG end-to-end | ✅ Done |
 | 2 | Chunking experimentation (fixed / recursive / semantic) | ✅ Done |
 | 3 | Hybrid search (BM25 + vector + RRF) | ✅ Done |
-| 4 | Reranking (bge-reranker-base) | — |
+| 4 | Reranking (bge-reranker-base) | ✅ Done |
 | 5 | Evaluation pipeline (RAGAS + calibrated judge) | — |
 | 6 | Production polish (streaming, citations, Redis cache) | — |
 | 7 | ColBERT v2 via RAGatouille | — |
