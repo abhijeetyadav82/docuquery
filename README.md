@@ -10,20 +10,23 @@ User question
       ▼
 Embed query          ← sentence-transformers/all-MiniLM-L6-v2 (384-dim)
       │
-      ▼
-Cosine search        ← pgvector ivfflat index over 499 chunks
+      ├──── Vector search   ← pgvector ivfflat cosine (top-50 candidates)
       │
-      ▼
-Top-5 chunks stuffed into prompt
+      ├──── BM25 search     ← rank_bm25, in-memory index (top-50 candidates)
       │
-      ▼
-Groq llama-3.3-70b-versatile generates answer with citations
-      │
-      ▼
-JSON response: { answer, sources[] }
+      └──── RRF fusion      ← Reciprocal Rank Fusion (k=60) → top-5
+                  │
+                  ▼
+     Top-5 chunks stuffed into prompt
+                  │
+                  ▼
+     Groq llama-3.3-70b-versatile generates answer with citations
+                  │
+                  ▼
+     JSON response: { answer, sources[], mode, strategy }
 ```
 
-The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics.
+The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics. SP3 adds hybrid retrieval: pure vector search misses exact-match queries ("what does GGUF stand for"); pure keyword misses semantic ones. RRF combines both rankings without tuning per-source weights.
 
 ## Stack
 
@@ -161,7 +164,9 @@ Ask a question against the ingested documents.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `question` | string | required | Natural language question |
-| `top_k` | int | 5 | Number of chunks to retrieve |
+| `top_k` | int | 5 | Number of chunks to return |
+| `mode` | string | `hybrid` | `vector`, `keyword`, or `hybrid` |
+| `strategy` | string | `fixed` | Chunking strategy: `fixed`, `recursive`, `semantic` |
 
 **Response**
 ```json
@@ -173,7 +178,9 @@ Ask a question against the ingested documents.
       "page_num": 2,
       "chunk_text": "In the Transformer this is reduced to a constant number of operations..."
     }
-  ]
+  ],
+  "mode": "hybrid",
+  "strategy": "fixed"
 }
 ```
 
@@ -197,18 +204,24 @@ curl http://localhost:8000/health
 ```
 docuquery/
 ├── app/
-│   └── main.py           # FastAPI app — /query and /health endpoints
+│   ├── main.py            # FastAPI app — /query and /health endpoints
+│   └── chunkers.py        # fixed / recursive / semantic chunking strategies
 ├── scripts/
 │   ├── download_papers.py # Fetch 5 arXiv PDFs via httpx
-│   └── ingest.py          # PDF → chunks → embeddings → pgvector
+│   ├── ingest.py          # PDF → chunks → embeddings → pgvector (--strategy flag)
+│   ├── compare_chunking.py # SP2: compare 3 chunking strategies
+│   └── compare_hybrid.py  # SP3: compare vector / keyword / hybrid search modes
 ├── db/
-│   └── init.sql           # Creates chunks table + ivfflat index
+│   ├── init.sql           # Creates chunks table + ivfflat index
+│   └── migrate_sp2.sql    # Adds strategy column (run once after SP1)
 ├── data/
 │   └── pdfs/              # Downloaded PDFs (gitignored)
 ├── docker-compose.yml     # pgvector/pgvector:pg16 container
 ├── requirements.txt
 └── .env                   # GROQ_API_KEY + DATABASE_URL (gitignored)
 ```
+
+> **Note on BM25 index**: the BM25 index is built in-memory from DB rows at server startup. If you re-ingest after the server is running, restart the server so the index reflects the new chunks.
 
 ## Troubleshooting
 
@@ -238,8 +251,8 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | # | Name | Status |
 |---|------|--------|
 | 1 | Basic RAG end-to-end | ✅ Done |
-| 2 | Chunking experimentation (fixed / recursive / semantic) | — |
-| 3 | Hybrid search (BM25 + vector + RRF) | — |
+| 2 | Chunking experimentation (fixed / recursive / semantic) | ✅ Done |
+| 3 | Hybrid search (BM25 + vector + RRF) | ✅ Done |
 | 4 | Reranking (bge-reranker-base) | — |
 | 5 | Evaluation pipeline (RAGAS + calibrated judge) | — |
 | 6 | Production polish (streaming, citations, Redis cache) | — |
