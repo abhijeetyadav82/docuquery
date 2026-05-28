@@ -1,0 +1,15 @@
+# Baseline config — vector search only, fixed chunking, no rerank.
+# This is the SP1 starting point we measure all improvements against.
+
+name: baseline
+mode: vector
+strategy: fixed
+rerank: false
+top_k: 5
+
+# Judge LLM for RAGAS metrics. Options:
+#   judge_provider: groq    → uses GROQ_API_KEY (free, default)
+#                              with judge_model llama-3.3-70b-versatile
+#   judge_provider: openai  → uses OPENAI_API_KEY (paid; spec recommends gpt-4o-mini)
+judge_provider: groq
+judge_model: llama-3.3-70b-versatile

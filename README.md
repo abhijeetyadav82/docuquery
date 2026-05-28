@@ -212,7 +212,8 @@ curl http://localhost:8000/health
 ```
 docuquery/
 ├── app/
-│   ├── main.py            # FastAPI app — /query and /health endpoints
+│   ├── main.py            # FastAPI app — wraps app.pipeline behind /query and /health
+│   ├── pipeline.py        # shared retrieve + generate (importable by main.py + eval.py)
 │   └── chunkers.py        # fixed / recursive / semantic chunking strategies
 ├── scripts/
 │   ├── download_papers.py # Fetch 5 arXiv PDFs via httpx
@@ -220,6 +221,11 @@ docuquery/
 │   ├── compare_chunking.py # SP2: compare 3 chunking strategies
 │   ├── compare_hybrid.py  # SP3: compare vector / keyword / hybrid search modes
 │   └── compare_rerank.py  # SP4: compare hybrid with and without reranking
+├── evals/                  # SP5: eval package (retrieval metrics, RAGAS, report)
+├── eval.py                 # SP5: CLI — python eval.py --config eval_data/configs/baseline.yaml
+├── eval_data/
+│   ├── qa_set.yaml         # SP5: labeled QA set (you fill this in — 50 questions)
+│   └── configs/            # SP5: baseline.yaml, hybrid.yaml, hybrid_rerank.yaml
 ├── db/
 │   ├── init.sql           # Creates chunks table + ivfflat index
 │   └── migrate_sp2.sql    # Adds strategy column (run once after SP1)
@@ -269,6 +275,39 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 2 | Chunking experimentation (fixed / recursive / semantic) | ✅ Done |
 | 3 | Hybrid search (BM25 + vector + RRF) | ✅ Done |
 | 4 | Reranking (bge-reranker-base) | ✅ Done |
-| 5 | Evaluation pipeline (RAGAS + calibrated judge) | — |
+| 5 | Evaluation pipeline (RAGAS + calibrated judge) | 🚧 Scaffolding done; labels pending |
 | 6 | Production polish (streaming, citations, Redis cache) | — |
 | 7 | ColBERT v2 via RAGatouille | — |
+
+## Evaluation pipeline (SP5)
+
+The eval CLI runs your labeled questions against the pipeline (using the same `app.pipeline` module as the FastAPI server), computes retrieval metrics (Recall@k, MRR) deterministically, and generation metrics (faithfulness, answer_relevancy, context_precision, context_recall) via RAGAS.
+
+```bash
+# Single config
+python eval.py --config eval_data/configs/baseline.yaml --runs 3
+
+# All three configs, side-by-side comparison table
+python eval.py --compare eval_data/configs/*.yaml --runs 3
+
+# Retrieval metrics only (skip RAGAS / LLM calls)
+python eval.py --config eval_data/configs/baseline.yaml --no-ragas
+```
+
+Reports land in `eval_reports/<config_name>_<timestamp>.md` (gitignored).
+
+### Workflow
+
+1. **Label 50 questions** in `eval_data/qa_set.yaml` — questions, ground-truth answers, and `gold_chunk_ids` (the chunk IDs in the database that actually contain the answer; find them via SQL on the `chunks` table). Format is documented at the top of the template file.
+2. **Run a config**: `python eval.py --config eval_data/configs/baseline.yaml --runs 3` — RAGAS is non-deterministic, so 3 runs gives you mean ± std.
+3. **Compare**: `python eval.py --compare eval_data/configs/*.yaml --runs 3` produces a single table with baseline / +hybrid / +hybrid+rerank side-by-side.
+4. **Calibrate** (commit B, pending): review predicted answers, write pass/fail + critique labels per config, iterate the RAGAS judge prompt until agreement >90%.
+
+### Judge LLM
+
+Configurable in each config YAML:
+
+| `judge_provider` | LLM used | Cost | Notes |
+|---|---|---|---|
+| `groq` (default) | `llama-3.3-70b-versatile` | Free | Reuses `GROQ_API_KEY` from `.env` |
+| `openai` | `gpt-4o-mini` | Paid | Set `OPENAI_API_KEY`; spec's recommended judge |

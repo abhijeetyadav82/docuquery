@@ -1,0 +1,11 @@
+# +hybrid+rerank — hybrid retrieval followed by bge-reranker-base cross-encoder.
+# Expected: highest faithfulness + answer_relevancy at the cost of ~1-2s latency.
+
+name: hybrid_rerank
+mode: hybrid
+strategy: fixed
+rerank: true
+top_k: 5
+
+judge_provider: groq
+judge_model: llama-3.3-70b-versatile

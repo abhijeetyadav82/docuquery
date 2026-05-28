@@ -1,0 +1,10 @@
+# +hybrid — adds BM25 + RRF fusion to baseline. No reranking.
+
+name: hybrid
+mode: hybrid
+strategy: fixed
+rerank: false
+top_k: 5
+
+judge_provider: groq
+judge_model: llama-3.3-70b-versatile

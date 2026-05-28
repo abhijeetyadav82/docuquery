@@ -10,3 +10,10 @@ arxiv
 httpx
 pydantic
 rank_bm25
+pyyaml
+# SP5 eval pipeline (install with: pip install -r requirements.txt)
+ragas
+datasets
+langchain-groq
+langchain-huggingface
+langchain-openai
