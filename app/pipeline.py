@@ -5,6 +5,7 @@ then pass the resulting dict into `retrieve()` and `generate()`.
 """
 import os
 
+import httpx
 import psycopg2
 from pgvector.psycopg2 import register_vector
 from rank_bm25 import BM25Okapi
@@ -12,6 +13,8 @@ from sentence_transformers import SentenceTransformer, CrossEncoder
 from groq import Groq
 
 from app.prompts import PROMPT_TEXT, PROMPT_VERSION
+
+COLBERT_URL = os.environ.get("COLBERT_URL", "http://localhost:8001")
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "BAAI/bge-reranker-base"
@@ -127,6 +130,24 @@ def rrf(ranked_lists: list[list[dict]], k: int = RRF_K) -> list[dict]:
     return result
 
 
+def retrieve_colbert(question: str, k: int) -> list[dict]:
+    """Late-interaction retrieval via the colbert_server sidecar (Python 3.12 venv).
+
+    The main app (3.14) can't host RAGatouille — voyager has no 3.14 wheels —
+    so we delegate to a sidecar HTTP service. See colbert_server/README.md.
+    Raises a clear error if the sidecar is unreachable.
+    """
+    try:
+        resp = httpx.post(f"{COLBERT_URL}/search", json={"question": question, "k": k}, timeout=30.0)
+        resp.raise_for_status()
+    except httpx.RequestError as e:
+        raise RuntimeError(
+            f"ColBERT sidecar unreachable at {COLBERT_URL}. "
+            f"Start it via `python colbert_server/server.py` in the 3.12 venv. ({e})"
+        )
+    return resp.json()
+
+
 def rerank_chunks(question: str, chunks: list[dict], top_k: int, resources: dict) -> list[dict]:
     reranker: CrossEncoder = resources["reranker"]
     if reranker is None:
@@ -156,8 +177,10 @@ def retrieve(
         vec = retrieve_vector(question, CANDIDATE_POOL, strategy, resources)
         kw = retrieve_keyword(question, CANDIDATE_POOL, strategy, resources)
         chunks = rrf([vec, kw])[:candidate_k]
+    elif mode == "colbert":
+        chunks = retrieve_colbert(question, candidate_k)
     else:
-        raise ValueError(f"Unknown mode '{mode}'. Use: vector, keyword, hybrid")
+        raise ValueError(f"Unknown mode '{mode}'. Use: vector, keyword, hybrid, colbert")
 
     if rerank:
         return rerank_chunks(question, chunks, top_k, resources)

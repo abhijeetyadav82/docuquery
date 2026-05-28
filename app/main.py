@@ -75,8 +75,8 @@ class QueryResponse(BaseModel):
 def _validate(req: QueryRequest) -> None:
     if not req.question.strip():
         raise HTTPException(status_code=400, detail="question cannot be empty")
-    if req.mode not in ("vector", "keyword", "hybrid"):
-        raise HTTPException(status_code=400, detail="mode must be vector, keyword, or hybrid")
+    if req.mode not in ("vector", "keyword", "hybrid", "colbert"):
+        raise HTTPException(status_code=400, detail="mode must be vector, keyword, hybrid, or colbert")
     if req.strategy not in STRATEGIES:
         raise HTTPException(status_code=400, detail=f"strategy must be one of {STRATEGIES}")
 

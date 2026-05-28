@@ -302,7 +302,11 @@ docuquery/
 ├── eval.py                 # SP5: CLI — python eval.py --config eval_data/configs/baseline.yaml
 ├── eval_data/
 │   ├── qa_set.yaml         # SP5: labeled QA set (you fill this in — 50 questions)
-│   └── configs/            # SP5: baseline.yaml, hybrid.yaml, hybrid_rerank.yaml
+│   └── configs/            # SP5+SP7: baseline / hybrid / hybrid_rerank / colbert
+├── colbert_server/         # SP7: ColBERT sidecar (Python 3.12 venv)
+│   ├── README.md           #      setup, build, run, caveats
+│   ├── build_index.py      #      pull chunks → ragatouille index
+│   └── server.py           #      FastAPI :8001, POST /search
 ├── db/
 │   ├── init.sql           # Creates chunks table + ivfflat index
 │   └── migrate_sp2.sql    # Adds strategy column (run once after SP1)
@@ -360,7 +364,7 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 4 | Reranking (bge-reranker-base) | ✅ Done |
 | 5 | Evaluation pipeline (RAGAS + calibrated judge) | 🚧 Scaffolding done; labels pending |
 | 6 | Production polish (streaming, citations, Redis cache, prompt versioning) | ✅ Done |
-| 7 | ColBERT v2 via RAGatouille | ⛔ Blocked on Python 3.14 (voyager has no wheels) |
+| 7 | ColBERT v2 via RAGatouille | ✅ Done via sidecar (Python 3.12 venv — see `colbert_server/README.md`) |
 
 ## Production polish (SP6)
 
@@ -422,6 +426,34 @@ To roll a new version: save the new template as `prompts/answer_v2.txt`, change 
         │ chunks + ivfflat │  │ llama-3.3-70b    │
         └──────────────────┘  └──────────────────┘
 ```
+
+## ColBERT v2 (SP7)
+
+ColBERT replaces "embed-and-cosine" with **late interaction** — instead of pooling each document into a single vector, ColBERT keeps the per-token embeddings and, at query time, scores each query token against every document token (MaxSim) and sums. This means a query and a doc that share *some* important token can score high even when their pooled vectors don't.
+
+### MaxSim vs cosine-over-pooled (2-paragraph version)
+
+Standard bi-encoder retrieval (what SP1 does) encodes each chunk into one ~384-float vector. Retrieval is `cosine(q_vec, doc_vec)`. Cheap (one dot product per chunk), but the pooling step destroys fine-grained token information — a chunk containing a critical 3-word phrase gets averaged with hundreds of irrelevant tokens around it.
+
+ColBERT v2 keeps a small (~128-dim) vector *per token* in both query and document. Scoring is `MaxSim`: for each query token `q_i`, take the maximum cosine similarity against any document token; sum across query tokens. Effectively a query token can "find" the most relevant point in the document, no matter where it lives. The PLAID engine makes this tractable at scale via residual compression + centroid-based pruning. Cost: a ColBERT index is roughly **~100× larger** than a single-vector index of the same corpus (per the spec note; we measure our actual ratio in `colbert_server/README.md`).
+
+### How it's wired here
+
+```
+Main app (Py 3.14)              ColBERT sidecar (Py 3.12)
+─────────────────────           ─────────────────────────
+POST /query                ────▶ POST :8001/search
+mode=colbert       HTTP          ragatouille → PLAID index
+                                 (.ragatouille/colbert/indexes/)
+```
+
+The sidecar exists because RAGatouille's `voyager` dep has no Python 3.14 wheels. Rather than downgrade the whole stack, we isolate ColBERT in its own venv and HTTP-call it from the main app. Full setup in [`colbert_server/README.md`](colbert_server/README.md).
+
+### When would this be worth deploying in production?
+
+When (a) recall on exact-phrase or rare-term queries matters more than index storage cost, and (b) you can amortize the 100× storage hit because your corpus is small or your hardware is cheap. For a 100K-chunk corpus that's roughly the difference between 150MB and 15GB of index — still trivial. At 100M chunks (15TB) it stops being trivial. Most production RAG stays on bi-encoders + reranker (our SP4 setup) because that gets ~80% of the quality at 1% of the storage; ColBERT shines when those last 20% matter and budget allows.
+
+<!-- TODO: paste measured ColBERT index size (du -sh .ragatouille/) here after build -->
 
 ## Evaluation pipeline (SP5)
 

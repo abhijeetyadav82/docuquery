@@ -1,0 +1,21 @@
+# +colbert — late-interaction retrieval via ColBERT v2 (PLAID engine) sidecar.
+#
+# Requires:
+#   - venv-colbert (Python 3.12) with ragatouille installed
+#   - colbert index built: python colbert_server/build_index.py
+#   - sidecar running: python colbert_server/server.py
+#
+# Indexed scope is BOUNDED to 2 papers (attention_is_all_you_need, lora)
+# because ColBERT's storage cost is ~100× a single-vector index.
+# Retrieval metrics (Recall@k, MRR) for questions whose answers live in
+# OTHER papers will score 0 — that's expected; ColBERT can only retrieve
+# from what it indexed.
+
+name: colbert
+mode: colbert
+strategy: fixed   # mostly ignored — colbert doesn't filter by strategy at query time
+rerank: false
+top_k: 5
+
+judge_provider: groq
+judge_model: llama-3.3-70b-versatile
