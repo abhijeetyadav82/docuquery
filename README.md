@@ -5,34 +5,55 @@ A RAG (Retrieval-Augmented Generation) system built from scratch — no LangChai
 ## How it works
 
 ```
-User question
-      │
-      ▼
-Embed query          ← sentence-transformers/all-MiniLM-L6-v2 (384-dim)
-      │
-      ├──── Vector search   ← pgvector ivfflat cosine (top-50 candidates)
-      │
-      ├──── BM25 search     ← rank_bm25, in-memory index (top-50 candidates)
-      │
-      └──── RRF fusion      ← Reciprocal Rank Fusion (k=60) → top-25
-                  │
-                  ▼
-     Cross-encoder reranker ← BAAI/bge-reranker-base scores (query, chunk) pairs
-                  │
-                  ▼
-     Top-5 reranked chunks stuffed into prompt
-                  │
-                  ▼
-     Groq llama-3.3-70b-versatile generates answer with citations
-                  │
-                  ▼
-     JSON response: { answer, sources[], mode, strategy, reranked }
+                          POST /query  (or /query/stream)
+                                 │
+                                 ▼
+                  ┌─────────── Embed query (cache-checked) ──────────┐
+                  │   sentence-transformers/all-MiniLM-L6-v2 (384)   │
+                  │   ↳ Redis embedding cache: sha256(q) → vec       │
+                  └──────────────────────────┬──────────────────────┘
+                                             │
+                  ┌─────────── Semantic response cache ─────────────┐
+                  │   if cosine(q_emb, cached_q) ≥ 0.92 AND          │
+                  │      same (mode, strategy, rerank) → serve hit   │
+                  └──────────────────────────┬──────────────────────┘
+                                       miss  │
+                                             ▼
+                            ┌──────── Hybrid retrieval ────────┐
+                            │  pgvector top-50 + BM25 top-50    │
+                            │       │              │            │
+                            │       └──── RRF (k=60) ──────────┐│
+                            │                                  ▼│
+                            │            top-25 candidates      │
+                            │                  │                │
+                            │                  ▼                │
+                            │  Cross-encoder: bge-reranker-base │
+                            │      scores (query, chunk) pairs  │
+                            │                  │                │
+                            │                  ▼                │
+                            │             top-5 chunks          │
+                            └──────────────────┬───────────────-┘
+                                               ▼
+                          Versioned prompt (prompts/answer_v1.txt)
+                          ↳ logged on response as `prompt_version`
+                                               │
+                                               ▼
+                          Groq llama-3.3-70b-versatile (streaming)
+                                               │
+                                               ▼
+                Parse [N] citations from answer →
+                cited_ids (valid) + invalid_citations (hallucinated)
+                                               │
+                                               ▼
+                  Response (JSON or SSE stream) + cache write
 ```
 
 The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve → Augment → Generate — implemented directly with no framework hiding the mechanics.
 
 - **SP3** adds hybrid retrieval: pure vector misses exact-match queries; pure keyword misses semantic ones. RRF fuses both rankings without per-source weight tuning.
-- **SP4** adds a two-stage retrieval: a cheap bi-encoder (sentence-transformer) fetches 25 candidates fast; a slower but more accurate cross-encoder (bge-reranker-base) re-scores and re-ranks them. The cross-encoder reads the full (query, chunk) pair together — more accurate than independent embeddings — at the cost of ~1–2s extra latency on 4-core CPU.
+- **SP4** adds a two-stage retrieval: a cheap bi-encoder fetches 25 candidates fast; a slower but more accurate cross-encoder (bge-reranker-base) re-scores and re-ranks them.
+- **SP5** adds an eval pipeline (retrieval recall@k/MRR + RAGAS faithfulness/answer_relevancy/context_precision/context_recall) with a CLI for side-by-side config comparison.
+- **SP6** adds production polish: streaming responses (SSE), explicit citation parsing with hallucination detection, Redis caches (embedding + semantic response), prompt versioning, and a `/stats` endpoint for cache hit rate.
 
 ## Stack
 
@@ -40,8 +61,11 @@ The pipeline is the standard 5-step RAG loop — Ingest → Query → Retrieve �
 |---|---|---|
 | Vector DB | pgvector (PostgreSQL) | No new service; extends existing Postgres knowledge |
 | Embeddings | `all-MiniLM-L6-v2` (384-dim) | Free, runs on CPU, fast |
-| LLM | Groq `llama-3.3-70b-versatile` | Free API, low latency |
-| API | FastAPI | Clean async, auto docs at `/docs` |
+| Reranker | `BAAI/bge-reranker-base` | Free cross-encoder; ~280MB |
+| LLM | Groq `llama-3.3-70b-versatile` | Free API, low latency, supports streaming |
+| Cache | Redis 7 | Embedding cache + semantic response cache |
+| Eval | RAGAS + Groq judge | Operating the standard tool > hand-rolling |
+| API | FastAPI | SSE streaming via StreamingResponse |
 | PDF parsing | pypdf | Lightweight, no Java dependency |
 
 ## Prerequisites
@@ -59,15 +83,17 @@ git clone <your-repo-url>
 cd docuquery
 ```
 
-### 2. Start pgvector
+### 2. Start pgvector + Redis
 
 ```bash
 docker compose up -d
 ```
 
-This runs `pgvector/pgvector:pg16` on port 5432. The `db/init.sql` init script creates the `chunks` table and an ivfflat cosine index automatically on first start.
+This runs two services:
+- `pgvector/pgvector:pg16` on port 5432 — vector store. The `db/init.sql` init script creates the `chunks` table and an ivfflat cosine index automatically on first start.
+- `redis:7-alpine` on port 6379 — embedding + semantic response cache (SP6). The app degrades gracefully to a no-op cache if Redis is unreachable.
 
-Verify it's healthy:
+Verify both are healthy:
 ```bash
 docker compose ps
 ```
@@ -178,17 +204,64 @@ Ask a question against the ingested documents.
 **Response**
 ```json
 {
-  "answer": "The attention mechanism is self-attention, relating different positions of a single sequence to compute a representation [4].",
+  "answer": "The attention mechanism is self-attention [1], relating different positions of a single sequence [4].",
   "sources": [
     {
+      "citation_id": 1,
       "document_name": "attention_is_all_you_need",
       "page_num": 2,
       "chunk_text": "In the Transformer this is reduced to a constant number of operations..."
     }
   ],
+  "cited_ids": [1, 4],
+  "invalid_citations": [],
   "mode": "hybrid",
   "strategy": "fixed",
-  "reranked": true
+  "reranked": true,
+  "prompt_version": "answer_v1@2e88bf096170",
+  "cache_hit": false,
+  "cached_similarity": null
+}
+```
+
+`invalid_citations` lists IDs the LLM cited that don't correspond to any retrieved chunk (e.g. `[7]` when only 5 chunks were passed). These are surfaced rather than silently dropped — they're a hallucination signal.
+
+### `POST /query/stream`
+
+Same input as `/query`, but the response is a Server-Sent Events (SSE) stream:
+
+| Event | Payload |
+|---|---|
+| `meta` | sources, mode, strategy, reranked, prompt_version, cache_hit, cached_similarity (once, before tokens) |
+| `token` | `{ "token": "<text chunk>" }` (one per Groq stream delta) |
+| `final` | `{ "cited_ids": [...], "invalid_citations": [...] }` (once, after generation completes) |
+| `error` | `{ "detail": "..." }` (only on failure) |
+
+```bash
+curl -N -X POST http://localhost:8000/query/stream \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is LoRA?"}'
+```
+
+### `GET /stats`
+
+Returns the cache hit rate and current prompt version. Useful for the README's cache-hit-rate chart:
+
+```bash
+curl -s http://localhost:8000/stats | python3 -m json.tool
+```
+```json
+{
+  "cache": {
+    "available": true,
+    "hits": 12,
+    "misses": 41,
+    "hit_rate": 0.2264,
+    "cached_entries": 41,
+    "threshold": 0.92
+  },
+  "prompt_version": "answer_v1@2e88bf096170",
+  "llm_model": "llama-3.3-70b-versatile"
 }
 ```
 
@@ -212,9 +285,13 @@ curl http://localhost:8000/health
 ```
 docuquery/
 ├── app/
-│   ├── main.py            # FastAPI app — wraps app.pipeline behind /query and /health
-│   ├── pipeline.py        # shared retrieve + generate (importable by main.py + eval.py)
-│   └── chunkers.py        # fixed / recursive / semantic chunking strategies
+│   ├── main.py            # FastAPI app — /query, /query/stream, /stats, /health
+│   ├── pipeline.py        # shared retrieve + build_prompt + generate (used by main.py + eval.py)
+│   ├── chunkers.py        # fixed / recursive / semantic chunking strategies
+│   ├── prompts.py         # SP6: prompt loader + content-addressable version hash
+│   └── cache.py           # SP6: EmbeddingCache + SemanticCache (Redis-backed) with NullCache fallback
+├── prompts/
+│   └── answer_v1.txt      # SP6: versioned prompt template (add answer_v2.txt to roll a new version)
 ├── scripts/
 │   ├── download_papers.py # Fetch 5 arXiv PDFs via httpx
 │   ├── ingest.py          # PDF → chunks → embeddings → pgvector (--strategy flag)
@@ -264,6 +341,12 @@ SP4 loads two models at startup: `all-MiniLM-L6-v2` (~90MB) and `BAAI/bge-rerank
 **Each query takes 1–2s extra with `rerank=true`**
 The cross-encoder scores 25 (query, chunk) pairs sequentially on CPU. This is expected. Pass `"rerank": false` if you need lower latency at the cost of quality.
 
+**Redis warnings on startup (`redis: unavailable ...`)**
+The cache layer is optional. If Redis isn't running, the server prints a warning and uses a no-op cache. Bring up Redis with `docker compose up -d redis`.
+
+**Cache hit_rate looks too low / always 0**
+The semantic cache only hits when (a) a new query is ≥ 0.92 cosine similar to a prior one AND (b) the `(mode, strategy, rerank)` tuple matches exactly. Different rerank flags don't share cache. Send the same question twice with default params to verify; subsequent identical queries should return `cache_hit: true` with `cached_similarity` close to 1.0.
+
 **Embedding model downloads on every run**
 It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 
@@ -276,8 +359,69 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 3 | Hybrid search (BM25 + vector + RRF) | ✅ Done |
 | 4 | Reranking (bge-reranker-base) | ✅ Done |
 | 5 | Evaluation pipeline (RAGAS + calibrated judge) | 🚧 Scaffolding done; labels pending |
-| 6 | Production polish (streaming, citations, Redis cache) | — |
-| 7 | ColBERT v2 via RAGatouille | — |
+| 6 | Production polish (streaming, citations, Redis cache, prompt versioning) | ✅ Done |
+| 7 | ColBERT v2 via RAGatouille | ⛔ Blocked on Python 3.14 (voyager has no wheels) |
+
+## Production polish (SP6)
+
+### Streaming
+The new `/query/stream` endpoint streams tokens via SSE as Groq generates them. The `final` event delivers `cited_ids` and `invalid_citations` after generation completes.
+
+<!-- TODO: paste streaming-demo.gif here once recorded with asciinema or VHS -->
+
+### Citations with hallucination detection
+- Each retrieved chunk gets a `citation_id` (1-indexed) included in the prompt.
+- The LLM is instructed (`prompts/answer_v1.txt`) to cite only those IDs.
+- The response parses `[N]` and `[N, M]` markers from the answer text:
+  - `cited_ids` — IDs that exist in `sources` (good citations)
+  - `invalid_citations` — IDs the LLM made up (e.g. `[7]` when only 5 sources). These are surfaced rather than dropped — they're a hallucination signal worth tracking.
+
+### Redis caches
+Two independent caches:
+
+| Cache | Key | Hit condition | Saves |
+|---|---|---|---|
+| EmbeddingCache | `sha256(query)` | byte-identical question | ~50 ms (the `encode()` call) |
+| SemanticCache | query embedding | cosine ≥ 0.92 **and** same `(mode, strategy, rerank)` tuple | full retrieve + LLM call |
+
+Both degrade to a `NullCache` if Redis is down — the server keeps working, just without caching. Inspect hit rate via `GET /stats`.
+
+<!-- TODO: paste cache-hit-rate chart here once you've collected enough queries -->
+
+### Prompt versioning
+The active prompt template lives at `prompts/answer_v1.txt`. On import, `app/prompts.py` hashes the file (SHA-256, first 12 chars) and exposes `PROMPT_VERSION = "answer_v1@<hash>"`. Every `/query` response and every `eval.py` report header includes this string — if you change the prompt and re-run benchmarks, you'll know immediately whether numbers came from the same prompt or different ones.
+
+To roll a new version: save the new template as `prompts/answer_v2.txt`, change `ACTIVE_VERSION` in `app/prompts.py`. Old versions stay on disk for diffing in git.
+
+### Architecture diagram
+
+<!-- TODO: replace this ASCII version with a draw.io export once shipped publicly -->
+
+```
+              ┌─────────────────────────┐
+              │   Client (curl / UI)    │
+              └────────┬────────────────┘
+                       │ HTTPS / SSE
+                       ▼
+              ┌─────────────────────────┐    ┌────────────────────┐
+              │  FastAPI (uvicorn)      │◀──▶│  Redis             │
+              │  /query, /query/stream  │    │  - embedding cache │
+              │  /stats, /health        │    │  - semantic cache  │
+              └────────┬────────────────┘    └────────────────────┘
+                       │ retrieve()
+                       ▼
+              ┌─────────────────────────┐
+              │  app.pipeline           │
+              │  - vector / bm25 / rrf  │
+              │  - cross-encoder rerank │
+              └────────┬────────────────┘
+              SQL │              │ HTTPS
+                  ▼              ▼
+        ┌──────────────────┐  ┌──────────────────┐
+        │ pgvector (PG16)  │  │ Groq API         │
+        │ chunks + ivfflat │  │ llama-3.3-70b    │
+        └──────────────────┘  └──────────────────┘
+```
 
 ## Evaluation pipeline (SP5)
 

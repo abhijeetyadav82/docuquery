@@ -31,6 +31,7 @@ ROOT = pathlib.Path(__file__).parent
 sys.path.insert(0, str(ROOT))
 
 from app.pipeline import load_resources, retrieve, generate
+from app.prompts import PROMPT_VERSION
 from evals.retrieval_metrics import aggregate_recall, mean_reciprocal_rank
 from evals.report import write_report, write_comparison
 
@@ -136,7 +137,8 @@ def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: in
             print("  Continuing with retrieval metrics only.")
 
     report_path = write_report(
-        REPORT_DIR, config["name"], config, len(qa_set), n_runs, retrieval_metrics, generation_metrics
+        REPORT_DIR, config["name"], config, len(qa_set), n_runs,
+        retrieval_metrics, generation_metrics, prompt_version=PROMPT_VERSION,
     )
     print(f"  → wrote {report_path.relative_to(ROOT)}")
 
@@ -172,7 +174,7 @@ def main():
         results.append(result)
 
     if args.compare and len(results) > 1:
-        comp_path = write_comparison(REPORT_DIR, results)
+        comp_path = write_comparison(REPORT_DIR, results, prompt_version=PROMPT_VERSION)
         print(f"\n→ Comparison: {comp_path.relative_to(ROOT)}")
 
     resources["db"].close()

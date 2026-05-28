@@ -24,6 +24,7 @@ def write_report(
     n_runs: int,
     retrieval_metrics: dict[str, list[float]],   # metric → list of per-run scores
     generation_metrics: dict[str, list[float]],
+    prompt_version: str | None = None,
 ) -> Path:
     """Write a markdown report to out_dir and return its path."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -36,6 +37,8 @@ def write_report(
     lines.append(f"- **Generated**: {datetime.now().isoformat(timespec='seconds')}")
     lines.append(f"- **Questions**: {n_questions}")
     lines.append(f"- **Runs**: {n_runs}")
+    if prompt_version:
+        lines.append(f"- **Prompt version**: `{prompt_version}`")
     lines.append("")
     lines.append("## Config")
     lines.append("")
@@ -68,6 +71,7 @@ def write_report(
 def write_comparison(
     out_dir: Path,
     results: list[dict],
+    prompt_version: str | None = None,
 ) -> Path:
     """Write a side-by-side comparison table across multiple configs.
 
@@ -87,6 +91,8 @@ def write_comparison(
     lines.append("# Config comparison")
     lines.append("")
     lines.append(f"Generated: {datetime.now().isoformat(timespec='seconds')}")
+    if prompt_version:
+        lines.append(f"Prompt version (all rows): `{prompt_version}`")
     lines.append("")
     header = "| metric | " + " | ".join(r["name"] for r in results) + " |"
     sep = "|" + "---|" * (len(results) + 1)

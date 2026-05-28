@@ -11,6 +11,8 @@ from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from groq import Groq
 
+from app.prompts import PROMPT_TEXT, PROMPT_VERSION
+
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "BAAI/bge-reranker-base"
 LLM_MODEL = "llama-3.3-70b-versatile"
@@ -169,15 +171,7 @@ def build_prompt(question: str, chunks: list[dict]) -> str:
             f"[{i}] (Source: {c['document_name']}, page {c['page_num']})\n{c['chunk_text']}"
         )
     context = "\n\n---\n\n".join(context_parts)
-    return f"""You are a research assistant. Answer the question using ONLY the provided context.
-Cite sources using [1], [2], etc. If the answer isn't in the context, say so.
-
-CONTEXT:
-{context}
-
-QUESTION: {question}
-
-ANSWER:"""
+    return PROMPT_TEXT.format(context=context, question=question)
 
 
 def generate(question: str, chunks: list[dict], resources: dict, temperature: float = 0.1) -> str:
