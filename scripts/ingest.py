@@ -10,9 +10,11 @@ Usage:
     python scripts/ingest.py --strategy recursive path/to/file.pdf
 """
 import os
+import re
 import sys
 import pathlib
 import argparse
+import unicodedata
 
 from dotenv import load_dotenv
 load_dotenv(pathlib.Path(__file__).parent.parent / ".env")
@@ -28,6 +30,31 @@ from app.chunkers import fixed_chunks, recursive_chunks, semantic_chunks
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 STRATEGIES = ["fixed", "recursive", "semantic"]
 
+# ── Text cleaning (added post-SP4: raw pypdf produced figure-label salad,
+#    ligatures, and math mojibake — see compare_hybrid Q01/Q07) ──────────────
+CONTROL_TOKENS = ("<pad>", "<EOS>", "<unk>", "<s>", "</s>")
+MIN_PAGE_CHARS = 60      # drop near-empty pages after cleaning
+MIN_ALPHA_RATIO = 0.5    # drop pages that are mostly symbols / math glyphs
+
+
+def is_figure_page(raw: str) -> bool:
+    """Attention-visualization figures embed model tokens (<pad>/<EOS>) as
+    axis labels; such pages are figure-label salad, not content."""
+    return any(tok in raw for tok in ("<pad>", "<EOS>"))
+
+
+def _alpha_ratio(text: str) -> float:
+    return sum(c.isalpha() or c.isspace() for c in text) / len(text) if text else 0.0
+
+
+def clean_text(raw: str) -> str:
+    """NFKC normalize (ﬁ→fi, 𝑁→N), strip control tokens, and collapse the
+    one-word-per-line whitespace pypdf emits for positioned glyphs."""
+    text = unicodedata.normalize("NFKC", raw)
+    for tok in CONTROL_TOKENS:
+        text = text.replace(tok, " ")
+    return re.sub(r"\s+", " ", text).strip()
+
 
 def get_db():
     conn = psycopg2.connect(os.environ["DATABASE_URL"])
@@ -39,9 +66,13 @@ def extract_pages(pdf_path: pathlib.Path) -> list[tuple[int, str]]:
     reader = PdfReader(str(pdf_path))
     pages = []
     for i, page in enumerate(reader.pages, start=1):
-        text = (page.extract_text() or "").replace("\x00", "").strip()
-        if text:
-            pages.append((i, text))
+        raw = (page.extract_text() or "").replace("\x00", "")
+        if is_figure_page(raw):                      # skip attention-viz / token-label pages
+            continue
+        text = clean_text(raw)
+        if len(text) < MIN_PAGE_CHARS or _alpha_ratio(text) < MIN_ALPHA_RATIO:
+            continue                                 # drop near-empty / mostly-symbol pages
+        pages.append((i, text))
     return pages
 
 

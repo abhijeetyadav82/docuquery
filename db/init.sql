@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS chunks (
     page_num    INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS chunks_embedding_idx
-    ON chunks USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 50);
+-- No ANN index at this corpus size. With a few hundred chunks, exact
+-- (sequential-scan) KNN is sub-millisecond and gives perfect recall. An
+-- ivfflat index here only added approximation error — Postgres's default
+-- ivfflat.probes=1 scans ~1 of 50 lists (~2% of vectors) — for zero speed
+-- benefit. Add ivfflat/hnsw (and REINDEX after bulk loads + tune probes)
+-- only when the table reaches ~10^5+ rows.
