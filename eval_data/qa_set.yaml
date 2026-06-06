@@ -1,52 +1,520 @@
 # DocuQuery labeled QA set — SP5
 #
 # This file is the labeled dataset the eval CLI runs against.
-# The spec target is 50 questions across the 5 ingested arXiv papers.
+# Target: 50 questions across the 5 ingested arXiv papers.
 #
 # ──────────────────────────────────────────────────────────────────────
-# YOUR JOB: replace these 2 example entries with 50 real ones.
-# Per the spec (Hamel Husain's critique-shadowing method):
-#   - YOU write the ground_truth_answer — short, factual, citable.
-#   - YOU identify gold_chunk_ids — the chunk(s) in the database that
-#     contain the answer. Find them with SQL:
+# STATUS: questions + ground_truth_answer + gold_chunk_ids were BOOTSTRAPPED
+#   (answers grounded in the cited chunks; gold_chunk_ids pulled from the live
+#   `chunks` table, strategy='fixed'). Treat them as a reviewable draft.
 #
-#       docker exec -it <pgvector-container> psql -U docuquery -d docuquery -c \
-#         "SELECT id, document_name, page_num, LEFT(chunk_text, 100)
-#          FROM chunks
-#          WHERE strategy='fixed' AND chunk_text ILIKE '%your search term%';"
+# YOUR remaining job:
+#   1. Spot-verify a sample — re-run the SQL below and confirm the gold chunk
+#      really contains the answer. Fix any that drifted.
+#   2. The part that MUST stay yours: the calibration pass/fail labels in
+#      eval_data/labels/<config_name>.yaml (SP5 commit B). The headline of SP5
+#      is "my calibrated judge agrees with a HUMAN expert >90%" — that only
+#      holds if the judgments are yours, not bootstrapped.
 #
-#     A question can have 1–3 gold chunks. List the chunk_ids that
-#     actually contain enough context to answer the question.
-#
-#   - Pass/fail labels (your binary domain-expert judgment) live in
-#     eval_data/labels/<config_name>.yaml — added AFTER you've run the
-#     eval and reviewed the predicted answers. That two-pass workflow
-#     is part of the calibration loop (Commit B / SP5 phase 2).
+#   Verify a gold chunk:
+#     docker exec -it docuquery-db-1 psql -U docuquery -d docuquery -c \
+#       "SELECT id, page_num, LEFT(chunk_text, 200) FROM chunks WHERE id = 1655;"
 # ──────────────────────────────────────────────────────────────────────
 
 questions:
+  # ───────────────────────── attention_is_all_you_need ─────────────────────────
   - id: Q01
-    # EXAMPLE — replace with a real, verified entry.
-    question: "What is the attention mechanism described in the Transformer paper?"
+    question: "How is scaled dot-product attention computed in the Transformer?"
     ground_truth_answer: >
-      The attention mechanism described in 'Attention Is All You Need' is
-      scaled dot-product attention: given queries Q, keys K, and values V,
-      Attention(Q,K,V) = softmax(QK^T / sqrt(d_k)) V. The model uses
-      multi-head attention — running attention in parallel across multiple
-      learned projections.
-    gold_chunk_ids: []   # TODO: fill in chunk IDs from `SELECT id FROM chunks WHERE ...`
+      Scaled dot-product attention computes Attention(Q,K,V) = softmax(QK^T / √dk)·V:
+      the dot products of the query with all keys are divided by √dk, passed through a
+      softmax to obtain weights, and used to take a weighted sum of the values V.
+    gold_chunk_ids: [1654, 1655]
     papers: [attention_is_all_you_need]
 
   - id: Q02
-    # EXAMPLE — replace with a real, verified entry.
-    question: "How does LoRA reduce the number of trainable parameters during fine-tuning?"
+    question: "Why does the Transformer scale the dot products by 1/√dk?"
     ground_truth_answer: >
-      LoRA freezes the pre-trained model weights and injects trainable
-      rank-decomposition matrices (A and B) into each transformer layer,
-      where the update ΔW = BA has rank r << dim(W). Only A and B are
-      trained, reducing trainable parameters by ~10,000× vs full fine-tuning.
-    gold_chunk_ids: []   # TODO
+      For large dk the dot products grow large in magnitude, pushing the softmax into
+      regions where it has extremely small gradients. Dividing by √dk counteracts this
+      effect and keeps gradients stable during training.
+    gold_chunk_ids: [1656]
+    papers: [attention_is_all_you_need]
+
+  - id: Q03
+    question: "What does multi-head attention let the model do that a single attention head cannot?"
+    ground_truth_answer: >
+      Multi-head attention runs several scaled-dot-product attention layers in parallel
+      (the base model uses h = 8 heads). Projecting Q, K, and V into multiple
+      lower-dimensional subspaces lets the model jointly attend to information from
+      different representation subspaces at different positions, which a single head,
+      being averaged, cannot.
+    gold_chunk_ids: [1658]
+    papers: [attention_is_all_you_need]
+
+  - id: Q04
+    question: "What are the two sub-layers in each encoder layer of the Transformer?"
+    ground_truth_answer: >
+      Each encoder layer has two sub-layers: a multi-head self-attention mechanism and a
+      position-wise fully-connected feed-forward network. A residual connection wraps each
+      sub-layer, followed by layer normalization, and all sub-layers output dimension
+      dmodel = 512.
+    gold_chunk_ids: [1651, 1652]
+    papers: [attention_is_all_you_need]
+
+  - id: Q05
+    question: "How does the Transformer inject information about token order?"
+    ground_truth_answer: >
+      Because it has no recurrence or convolution, the Transformer adds positional
+      encodings to the input embeddings. It uses fixed sinusoidal encodings (sine and
+      cosine functions of different frequencies) with the same dimension dmodel as the
+      embeddings, so the two can be summed.
+    gold_chunk_ids: [1663, 1664]
+    papers: [attention_is_all_you_need]
+
+  - id: Q06
+    question: "What is the inner-layer dimensionality of the Transformer's feed-forward network?"
+    ground_truth_answer: >
+      The position-wise feed-forward network has inner-layer dimensionality d_ff = 2048,
+      with input and output dimensionality dmodel = 512.
+    gold_chunk_ids: [1661]
+    papers: [attention_is_all_you_need]
+
+  - id: Q07
+    question: "What optimizer and learning-rate schedule were used to train the Transformer?"
+    ground_truth_answer: >
+      The model is trained with the Adam optimizer (β1 = 0.9, β2 = 0.98, ε = 1e-9) and a
+      custom schedule: the learning rate increases linearly for the first
+      warmup_steps = 4000 steps, then decreases proportionally to the inverse square root
+      of the step number.
+    gold_chunk_ids: [1670, 1671]
+    papers: [attention_is_all_you_need]
+
+  - id: Q08
+    question: "What regularization techniques does the Transformer use during training?"
+    ground_truth_answer: >
+      It applies residual dropout — dropout on the output of each sub-layer and on the sums
+      of the embeddings and positional encodings, at rate Pdrop = 0.1 for the base model —
+      together with label smoothing of value ε_ls = 0.1.
+    gold_chunk_ids: [1671, 1673]
+    papers: [attention_is_all_you_need]
+
+  - id: Q09
+    question: "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German?"
+    ground_truth_answer: >
+      The big Transformer reached 28.4 BLEU on the WMT 2014 English-to-German task, a new
+      state of the art (and 41.8 BLEU on English-to-French), at a fraction of the training
+      cost of previous models.
+    gold_chunk_ids: [1642, 1672]
+    papers: [attention_is_all_you_need]
+
+  - id: Q10
+    question: "Why does self-attention have an advantage over recurrence for long-range dependencies?"
+    ground_truth_answer: >
+      In self-attention every position connects to every other position with O(1)
+      sequential operations and a maximum path length of O(1), whereas recurrence needs
+      O(n) sequential steps. The shorter path length between any two positions makes it
+      easier to learn long-range dependencies.
+    gold_chunk_ids: [1662]
+    papers: [attention_is_all_you_need]
+
+  # ─────────────────────────── rag_retrieval_augmented_generation ───────────────────────────
+  - id: Q11
+    question: "What problem with purely parametric language models does RAG address?"
+    ground_truth_answer: >
+      Purely parametric models cannot easily update their world knowledge, tend to
+      hallucinate, and cannot be inspected or directly corrected. RAG augments them with
+      a non-parametric memory (a retrieval index over Wikipedia) so knowledge can be
+      directly revised, expanded, or corrected without retraining.
+    gold_chunk_ids: [2024, 2026]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q12
+    question: "How does RAG-Token differ from RAG-Sequence in how it uses retrieved documents?"
+    ground_truth_answer: >
+      RAG-Sequence retrieves one set of documents and conditions the entire output sequence
+      on a single latent document (marginalizing over them to produce p(y|x)). RAG-Token
+      retrieves documents and marginalizes independently at each output token, allowing
+      different tokens to be generated from different retrieved passages.
+    gold_chunk_ids: [2033, 2034, 2035]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q13
+    question: "Which retriever and generator components does RAG use?"
+    ground_truth_answer: >
+      RAG uses Dense Passage Retriever (DPR) as the retriever — a bi-encoder that scores
+      query-passage pairs with inner products — and BART as the seq2seq generator. The
+      retriever provides top-K latent documents conditioned on the input; BART generates
+      the final answer conditioned on the query and retrieved passages.
+    gold_chunk_ids: [2028, 2029]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q14
+    question: "Why does RAG freeze the document encoder during end-to-end training?"
+    ground_truth_answer: >
+      Updating the document encoder during training would require periodically rebuilding
+      the entire document index (over millions of Wikipedia passages), which is too costly.
+      So the document encoder BERTd is frozen; only the query encoder and BART generator
+      parameters are updated via backprop.
+    gold_chunk_ids: [2038]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q15
+    question: "What corpus does RAG index for retrieval, and how is it stored?"
+    ground_truth_answer: >
+      RAG indexes all of Wikipedia (the December 2018 dump), split into 100-word disjoint
+      passages. The passages are pre-encoded into dense vectors by the DPR document encoder
+      and indexed with FAISS for fast Maximum Inner Product Search (MIPS) at query time.
+    gold_chunk_ids: [2024, 2028]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q16
+    question: "How does RAG find the top-K passages at inference time?"
+    ground_truth_answer: >
+      At inference time the query encoder maps the input to a dense vector, then Maximum
+      Inner Product Search (MIPS) over the pre-built FAISS index finds the top-K passages
+      whose document vectors have the highest inner product with the query vector.
+    gold_chunk_ids: [2027, 2028]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q17
+    question: "How does RAG train the retriever and generator end-to-end?"
+    ground_truth_answer: >
+      RAG treats retrieved documents as latent variables and minimizes the negative
+      marginal log-likelihood of each target summed over training examples, using SGD
+      with Adam. Gradients flow through the generator (BART) and the query encoder (DPR)
+      but not the document encoder, which remains frozen to avoid rebuilding the index.
+    gold_chunk_ids: [2038]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q18
+    question: "What does it mean that RAG marginalizes over retrieved documents?"
+    ground_truth_answer: >
+      Marginalizing means RAG sums the generator probability over the top-K retrieved
+      documents weighted by their retrieval probability: p(y|x) ≈ Σ_z p_η(z|x)·p_θ(y|x,z).
+      This makes the model robust to any single retrieved passage being wrong, by letting
+      multiple passages contribute to the final answer probability.
+    gold_chunk_ids: [2027, 2028]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q19
+    question: "On what type of tasks does RAG demonstrate strong performance?"
+    ground_truth_answer: >
+      RAG is evaluated on knowledge-intensive NLP tasks: open-domain question answering
+      (TriviaQA, Natural Questions, WebQuestions), fact verification, and open-domain
+      generation (MS-MARCO, Jeopardy question generation). It outperforms prior extractive
+      and parametric-only approaches on most of these.
+    gold_chunk_ids: [2028, 2041]
+    papers: [rag_retrieval_augmented_generation]
+
+  - id: Q20
+    question: "What advantage do hybrid parametric/non-parametric models have over purely parametric ones?"
+    ground_truth_answer: >
+      Hybrid models combine parametric memory (model weights) with non-parametric memory
+      (a retrieval index). The non-parametric component means knowledge can be directly
+      inspected, revised, or expanded without retraining the model — addressing the
+      hallucination and knowledge-staleness problems of purely parametric models.
+    gold_chunk_ids: [2026]
+    papers: [rag_retrieval_augmented_generation]
+
+  # ─────────────────────────────── flashattention ───────────────────────────────
+  - id: Q21
+    question: "What does it mean for FlashAttention to be IO-aware?"
+    ground_truth_answer: >
+      IO-aware means the algorithm carefully accounts for reads and writes between GPU
+      high-bandwidth memory (HBM, large but slow) and on-chip SRAM (small but fast).
+      Standard attention materializes the full N×N attention matrix in HBM; FlashAttention
+      avoids that by using tiling so intermediate results stay in SRAM, drastically
+      reducing HBM accesses.
+    gold_chunk_ids: [1771, 1774]
+    papers: [flashattention]
+
+  - id: Q22
+    question: "What technique does FlashAttention use to avoid materializing the full attention matrix?"
+    ground_truth_answer: >
+      FlashAttention uses tiling: it splits the Q, K, and V matrices into blocks that fit
+      in on-chip SRAM, computes attention block by block, and accumulates the output
+      without ever writing the full N×N softmax matrix to HBM. This reduces HBM reads and
+      writes from O(N²) to O(N²/M) where M is SRAM size.
+    gold_chunk_ids: [1771, 1778]
+    papers: [flashattention]
+
+  - id: Q23
+    question: "How does FlashAttention's memory footprint scale with sequence length compared to standard attention?"
+    ground_truth_answer: >
+      Standard attention requires O(N²) memory to store the attention matrix. FlashAttention
+      is memory-efficient and scales linearly (O(N)) in sequence length because it never
+      materializes the full N×N matrix — only block-sized tiles are held in SRAM at a time.
+    gold_chunk_ids: [1773, 1778]
+    papers: [flashattention]
+
+  - id: Q24
+    question: "Why is on-chip SRAM important to FlashAttention's approach?"
+    ground_truth_answer: >
+      SRAM is orders of magnitude faster than HBM but far smaller (tens of KB vs tens of GB).
+      FlashAttention's key insight is that attention is memory-bandwidth-bound, not
+      compute-bound: by keeping tiles in SRAM and minimizing HBM round-trips, it achieves
+      much higher effective throughput even though it performs the same FLOPs.
+    gold_chunk_ids: [1771, 1774]
+    papers: [flashattention]
+
+  - id: Q25
+    question: "How does FlashAttention compute gradients without storing the attention matrix?"
+    ground_truth_answer: >
+      In the backward pass FlashAttention uses recomputation: it re-runs the forward tiling
+      pass to reconstruct the attention matrix on-the-fly from the stored output O and the
+      softmax normalization statistics (row-max and row-sum), then computes gradients.
+      This trades extra FLOPs for greatly reduced HBM memory.
+    gold_chunk_ids: [1778, 1789]
+    papers: [flashattention]
+
+  - id: Q26
+    question: "What is block-sparse FlashAttention, and what does it enable?"
+    ground_truth_answer: >
+      Block-sparse FlashAttention extends the tiling approach to sparse attention patterns:
+      it skips blocks that are masked out, achieving sub-quadratic compute proportional to
+      sparsity. This enables Transformers to attend over much longer contexts (the paper
+      shows it enables sequences up to 64K tokens).
+    gold_chunk_ids: [1771, 1772]
+    papers: [flashattention]
+
+  - id: Q27
+    question: "How much faster is FlashAttention than standard attention in practice?"
+    ground_truth_answer: >
+      FlashAttention is 2–4× faster than standard PyTorch attention on A100 GPUs for
+      common sequence lengths, and trains GPT-2 15% faster end-to-end. It also enables
+      longer sequences that were previously infeasible due to memory constraints.
+    gold_chunk_ids: [1771, 1772]
+    papers: [flashattention]
+
+  - id: Q28
+    question: "What benchmark did FlashAttention help Transformers solve for the first time?"
+    ground_truth_answer: >
+      FlashAttention enabled Transformers to solve Path-X (sequence length 16K) from the
+      Long Range Arena benchmark for the first time, achieving above-chance accuracy. It
+      also showed 6.4 points of lift on long-document classification tasks by modeling
+      longer contexts.
+    gold_chunk_ids: [1772, 1782]
+    papers: [flashattention]
+
+  - id: Q29
+    question: "Is FlashAttention an approximate or exact attention algorithm?"
+    ground_truth_answer: >
+      FlashAttention computes exact attention — the output is mathematically identical to
+      standard scaled dot-product attention. It achieves its speedup purely by reordering
+      memory accesses (tiling) rather than approximating the softmax or skipping tokens.
+    gold_chunk_ids: [1770, 1771]
+    papers: [flashattention]
+
+  - id: Q30
+    question: "Why is standard attention said to be memory-bandwidth-bound rather than compute-bound?"
+    ground_truth_answer: >
+      The dominant cost of standard attention is reading and writing the N×N attention
+      matrix between HBM and the compute units, not the floating-point multiply-accumulates.
+      GPU HBM bandwidth is far lower than compute throughput (FLOP/s), so the bottleneck
+      is IO, not arithmetic — which is exactly what FlashAttention exploits.
+    gold_chunk_ids: [1771, 1774]
+    papers: [flashattention]
+
+  # ────────────────────────────────── lora ──────────────────────────────────────
+  - id: Q31
+    question: "What is the core mathematical form of a LoRA weight update?"
+    ground_truth_answer: >
+      LoRA parameterizes the weight update as ΔW = BA, where B ∈ R^(d×r) and A ∈ R^(r×k)
+      with rank r ≪ min(d,k). During training W₀ is frozen; only A and B are trained.
+      At inference W₀ + BA is used directly with no extra latency.
+    gold_chunk_ids: [1908, 1909, 1925]
     papers: [lora]
+
+  - id: Q32
+    question: "Why do adapter-based methods introduce inference latency, and how does LoRA avoid it?"
+    ground_truth_answer: >
+      Adapter layers add extra sequential modules between Transformer sub-layers, extending
+      model depth and adding forward-pass compute. LoRA avoids this by merging BA into the
+      frozen weight W₀ at inference time (W = W₀ + BA), so the deployed model has the
+      same architecture and latency as the original.
+    gold_chunk_ids: [1909, 1912]
+    papers: [lora]
+
+  - id: Q33
+    question: "What is the 'intrinsic rank' hypothesis that motivates LoRA?"
+    ground_truth_answer: >
+      LoRA is motivated by the hypothesis that weight changes during fine-tuning have low
+      intrinsic rank — the task-specific update ΔW lies in a low-dimensional subspace even
+      though the full weight matrix is high-dimensional. This means a rank-r decomposition
+      with r as small as 1–4 can capture most of the useful adaptation signal.
+    gold_chunk_ids: [1912, 1924]
+    papers: [lora]
+
+  - id: Q34
+    question: "By how much does LoRA reduce trainable parameters compared to full fine-tuning of GPT-3?"
+    ground_truth_answer: >
+      Compared to full fine-tuning of GPT-3 175B with Adam, LoRA reduces trainable
+      parameters by roughly 10,000×. With rank r=4 applied to attention weight matrices
+      it uses about 37.7M trainable parameters vs 175B, while matching or exceeding
+      full fine-tuning quality on many tasks.
+    gold_chunk_ids: [1909, 1929]
+    papers: [lora]
+
+  - id: Q35
+    question: "What GPU memory benefit does LoRA provide during training?"
+    ground_truth_answer: >
+      Because only A and B are trained (not W₀), LoRA eliminates the need to store
+      optimizer states (e.g. Adam's first and second moments) for the frozen weights.
+      This reduces GPU VRAM usage substantially — roughly 3× for Adam optimizer states
+      on top of the reduction in trainable parameters.
+    gold_chunk_ids: [1929, 1930]
+    papers: [lora]
+
+  - id: Q36
+    question: "What inference-latency guarantee does LoRA make, and how?"
+    ground_truth_answer: >
+      LoRA introduces zero additional inference latency: the low-rank matrices A and B are
+      merged back into W₀ before deployment (W = W₀ + BA), so the model has exactly the
+      same weight matrices and computation graph as the original. Switching tasks only
+      requires swapping the small LoRA weight deltas, not the full model.
+    gold_chunk_ids: [1909, 1912]
+    papers: [lora]
+
+  - id: Q37
+    question: "How are LoRA's A and B matrices initialized, and why?"
+    ground_truth_answer: >
+      A is initialized with random Gaussian values (standard random init) and B is
+      initialized to zero. This ensures ΔW = BA = 0 at the start of training, so the
+      model begins from the pre-trained weights with no perturbation.
+    gold_chunk_ids: [1925]
+    papers: [lora]
+
+  - id: Q38
+    question: "How does LoRA scale the low-rank update during the forward pass?"
+    ground_truth_answer: >
+      The update is scaled by α/r, where α is a constant hyperparameter and r is the rank.
+      This scaling means that when r is tuned, α does not need to be re-tuned accordingly —
+      it effectively normalizes the learning rate contribution of the low-rank update
+      regardless of rank.
+    gold_chunk_ids: [1925]
+    papers: [lora]
+
+  - id: Q39
+    question: "Which weight matrices in the Transformer does LoRA apply its adaptation to?"
+    ground_truth_answer: >
+      In their experiments the authors apply LoRA to the query (Wq) and value (Wv)
+      attention weight matrices of each Transformer layer, leaving the key, feed-forward,
+      and other matrices frozen. They find this gives strong results, though in principle
+      LoRA can be applied to any subset of dense weight matrices.
+    gold_chunk_ids: [1914, 1928]
+    papers: [lora]
+
+  - id: Q40
+    question: "How does LoRA compare to adapter tuning in terms of design philosophy?"
+    ground_truth_answer: >
+      Adapters add new sequential modules (small bottleneck FFN layers) inside the
+      Transformer, increasing depth and inference latency. LoRA instead injects trainable
+      low-rank matrices in parallel with existing weight matrices and merges them at
+      inference — same architecture, zero extra latency, and competitive or better
+      task performance with far fewer parameters.
+    gold_chunk_ids: [1909, 1911]
+    papers: [lora]
+
+  # ──────────────────────────── dpr_dense_passage_retrieval ────────────────────────────
+  - id: Q41
+    question: "What architecture does DPR use to encode questions and passages?"
+    ground_truth_answer: >
+      DPR uses a dual-encoder (bi-encoder) architecture: two independent BERT-base
+      encoders, one for questions (EQ) and one for passages (EP). Each encoder maps its
+      input to a dense d-dimensional vector; relevance is scored as the dot product of
+      the two vectors. The encoders are trained separately from each other.
+    gold_chunk_ids: [1700, 1707]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q42
+    question: "How does DPR measure similarity between a question and a passage at retrieval time?"
+    ground_truth_answer: >
+      DPR defines similarity as the inner product (dot product) of the question embedding
+      EQ(q) and the passage embedding EP(p): sim(q,p) = EQ(q)^T · EP(p). At run time the
+      question is encoded and the top-k passages with the highest dot products are returned
+      via FAISS.
+    gold_chunk_ids: [1707]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q43
+    question: "What is the in-batch negatives training trick used in DPR?"
+    ground_truth_answer: >
+      In-batch negatives reuses passages paired with other questions in the same mini-batch
+      as negatives for the current question. This means each question gets (batch_size - 1)
+      free negatives without extra encoding, greatly increasing the effective number of
+      negatives without increasing memory or compute proportionally.
+    gold_chunk_ids: [1711, 1713]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q44
+    question: "By how much does DPR outperform BM25 on top-20 passage retrieval accuracy?"
+    ground_truth_answer: >
+      DPR outperforms a strong Lucene-BM25 baseline by 9–19 percentage points absolute
+      in top-20 passage retrieval accuracy across multiple open-domain QA datasets
+      (Natural Questions, TriviaQA, WebQuestions, CuratedTREC, SQuAD).
+    gold_chunk_ids: [1694, 1695]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q45
+    question: "What top-k retrieval metric does the DPR paper use as its primary evaluation?"
+    ground_truth_answer: >
+      The paper uses top-20 passage retrieval accuracy as the primary metric: whether the
+      correct answer passage appears in the top-20 passages returned by the retriever. It
+      also reports top-5 and top-100 accuracy for comparison.
+    gold_chunk_ids: [1694, 1695]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q46
+    question: "How does DPR index passages for fast retrieval at scale?"
+    ground_truth_answer: >
+      All Wikipedia passages are pre-encoded with the passage encoder and indexed offline
+      using FAISS, an efficient library for similarity search over dense vectors. At query
+      time, the question vector is used to search the FAISS index via maximum inner product
+      search, returning the top-k passages in milliseconds.
+    gold_chunk_ids: [1708, 1709]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q47
+    question: "How are Wikipedia passages segmented for use as DPR retrieval units?"
+    ground_truth_answer: >
+      Wikipedia articles are split into disjoint text blocks of 100 words each, serving
+      as the basic retrieval unit. Tables, infoboxes, lists, and disambiguation pages
+      are excluded. This gives approximately 21 million passages from the full Wikipedia
+      dump.
+    gold_chunk_ids: [1713, 1714]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q48
+    question: "How many training examples does DPR need to surpass BM25?"
+    ground_truth_answer: >
+      DPR surpasses BM25 with as few as 1,000 training examples on some datasets,
+      demonstrating high sample efficiency. Performance continues to improve with more
+      examples, but the dense retriever achieves competitive retrieval accuracy with
+      far less data than might be expected.
+    gold_chunk_ids: [1722, 1724]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q49
+    question: "What end-to-end QA metric does the DPR paper report for its reader model?"
+    ground_truth_answer: >
+      The paper reports exact match (EM) score: whether the model's predicted answer string
+      exactly matches the gold answer (after normalization). DPR-based end-to-end systems
+      establish new state-of-the-art EM scores on Natural Questions, TriviaQA, and
+      WebQuestions.
+    gold_chunk_ids: [1696, 1735]
+    papers: [dpr_dense_passage_retrieval]
+
+  - id: Q50
+    question: "Why is dense retrieval complementary to sparse retrieval methods like BM25?"
+    ground_truth_answer: >
+      BM25 relies on exact term overlap and cannot handle synonyms or paraphrases that
+      share no tokens. Dense retrieval encodes semantic meaning into continuous vectors,
+      so synonyms and paraphrases that consist of entirely different tokens can still be
+      mapped to nearby vectors. The two approaches are complementary: BM25 excels at
+      lexical precision, dense retrieval at semantic recall.
+    gold_chunk_ids: [1696, 1697]
+    papers: [dpr_dense_passage_retrieval]
 
 # bias_set: used by the verbosity-bias check (SP5 commit B).
 # A correct answer paired with a wrong-but-verbose answer. The judge must
