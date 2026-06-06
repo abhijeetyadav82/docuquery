@@ -49,8 +49,8 @@ def load_qa_set(path: pathlib.Path) -> list[dict]:
     return data.get("questions", [])
 
 
-def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> list[dict]:
-    """For each question, retrieve chunks + generate an answer. Returns enriched cases."""
+def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict, generate_answers: bool = True) -> list[dict]:
+    """For each question, retrieve chunks and optionally generate an answer."""
     cases = []
     for q in qa_set:
         chunks = retrieve(
@@ -61,7 +61,7 @@ def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> lis
             rerank=config["rerank"],
             resources=resources,
         )
-        answer = generate(q["question"], chunks, resources)
+        answer = generate(q["question"], chunks, resources) if generate_answers else ""
         cases.append({
             "id": q["id"],
             "question": q["question"],
@@ -123,7 +123,7 @@ def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: in
     qa_set = load_qa_set(qa_path)
     print(f"\n══ Config: {config['name']} ({len(qa_set)} questions, {n_runs} RAGAS run(s)) ══")
 
-    cases = run_retrieval_pass(qa_set, config, resources)
+    cases = run_retrieval_pass(qa_set, config, resources, generate_answers=run_ragas)
     retrieval_metrics = compute_retrieval_metrics(cases)
 
     generation_metrics: dict[str, list[float]] = {}
