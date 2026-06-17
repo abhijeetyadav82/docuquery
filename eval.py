@@ -112,15 +112,18 @@ def compute_generation_metrics(cases: list[dict], config: dict, n_runs: int) -> 
             ragas_cases,
             judge_provider=config.get("judge_provider", "groq"),
             judge_model=config.get("judge_model"),
+            metrics=config.get("ragas_metrics"),
         )
         for k, v in scores.items():
             per_metric.setdefault(k, []).append(v)
     return per_metric
 
 
-def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict) -> dict:
+def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict, limit: int | None = None) -> dict:
     config = load_config(config_path)
     qa_set = load_qa_set(qa_path)
+    if limit:
+        qa_set = qa_set[:limit]
     print(f"\n══ Config: {config['name']} ({len(qa_set)} questions, {n_runs} RAGAS run(s)) ══")
 
     cases = run_retrieval_pass(qa_set, config, resources, generate_answers=run_ragas)
@@ -150,6 +153,7 @@ def main():
     parser.add_argument("--qa-set", type=pathlib.Path, default=ROOT / "eval_data" / "qa_set.yaml")
     parser.add_argument("--runs", type=int, default=1, help="RAGAS runs per config (spec calls for 3)")
     parser.add_argument("--no-ragas", action="store_true", help="Skip RAGAS — retrieval metrics only")
+    parser.add_argument("--limit", type=int, default=None, help="Only evaluate the first N questions (budget / smoke tests)")
     args = parser.parse_args()
 
     if not args.config and not args.compare:
@@ -168,7 +172,7 @@ def main():
 
     results = []
     for config_path in config_paths:
-        result = evaluate_config(config_path, args.qa_set, args.runs, not args.no_ragas, resources)
+        result = evaluate_config(config_path, args.qa_set, args.runs, not args.no_ragas, resources, limit=args.limit)
         results.append(result)
 
     if args.compare and len(results) > 1:

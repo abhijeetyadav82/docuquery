@@ -1,0 +1,19 @@
+# hybrid+rerank, judged by a LOCAL model over Ollama (SSH tunnel to the GPU laptop).
+# Same retrieval as hybrid_rerank.yaml — only the RAGAS judge changes.
+# Free + no token limit, so use this for the calibration loop (iterate the judge
+# prompt against human labels until agreement >90%). Judge quality is modest at 3B;
+# read the scores as noisy until calibrated.
+
+name: hybrid_rerank_local
+mode: hybrid
+strategy: fixed
+rerank: true
+top_k: 5
+
+judge_provider: local
+judge_model: qwen3-4b:latest   # exact id from GET /v1/models on the Ollama server
+
+# Calibration loop: run only the metric we calibrate (faithfulness = groundedness) plus
+# cheap answer_relevancy. The slow context_* metrics overlap with deterministic Recall@k/MRR;
+# drop this line to run all four for a final full report.
+ragas_metrics: [faithfulness, answer_relevancy]
