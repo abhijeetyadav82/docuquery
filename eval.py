@@ -36,6 +36,7 @@ from evals.report import write_report, write_comparison
 
 
 REPORT_DIR = ROOT / "eval_reports"
+LABELS_DIR = ROOT / "eval_data" / "labels"
 
 
 def load_config(path: pathlib.Path) -> dict:
@@ -146,6 +147,90 @@ def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: in
     return {"name": config["name"], "retrieval": retrieval_metrics, "generation": generation_metrics}
 
 
+def run_calibration_dump(config_path: pathlib.Path, qa_path: pathlib.Path, resources: dict, limit: int | None) -> pathlib.Path:
+    """Write a per-question calibration file: each question's generated answer + the judge's
+    faithfulness score, with a blank human_pass to fill. This is the input to the
+    critique-shadowing loop — label by hand, then --agreement measures judge↔human match."""
+    import datetime
+    from evals.ragas_runner import run_ragas_rows
+
+    config = load_config(config_path)
+    qa_set = load_qa_set(qa_path)
+    if limit:
+        qa_set = qa_set[:limit]
+    print(f"\n══ Calibration dump: {config['name']} ({len(qa_set)} questions) ══")
+
+    cases = run_retrieval_pass(qa_set, config, resources, generate_answers=True)
+    rows = run_ragas_rows(
+        [{"question": c["question"], "answer": c["answer"], "contexts": c["contexts"], "ground_truth": c["ground_truth"]} for c in cases],
+        judge_provider=config.get("judge_provider", "groq"),
+        judge_model=config.get("judge_model"),
+        metrics=["faithfulness"],
+    )
+
+    items = []
+    for c, r in zip(cases, rows):
+        items.append({
+            "id": c["id"],
+            "question": c["question"],
+            "answer": c["answer"],
+            "judge_faithfulness": r.get("faithfulness"),
+            "human_pass": None,   # <-- fill: true (grounded) or false (hallucinated)
+        })
+
+    LABELS_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = LABELS_DIR / f"{config['name']}_{ts}.yaml"
+    doc = {
+        "config": config["name"],
+        "metric": "faithfulness",
+        "threshold": 0.5,   # judge_pass = judge_faithfulness >= threshold
+        "items": items,
+    }
+    with open(out, "w") as f:
+        yaml.safe_dump(doc, f, sort_keys=False, allow_unicode=True, width=100)
+    print(f"  → wrote {out.relative_to(ROOT)}")
+    print("  Now set human_pass: true/false for each item, then run:")
+    print(f"    python eval.py --agreement {out.relative_to(ROOT)}")
+    return out
+
+
+def compute_agreement(label_path: pathlib.Path) -> None:
+    """Read a labeled calibration file and report judge↔human agreement (the >90% target)."""
+    with open(label_path) as f:
+        doc = yaml.safe_load(f)
+    thr = float(doc.get("threshold", 0.5))
+    items = doc.get("items", [])
+    labeled = [it for it in items if it.get("human_pass") is not None]
+    if not labeled:
+        print(f"ERROR: no human_pass labels set in {label_path}. Fill them in first.")
+        sys.exit(1)
+
+    tp = tn = fp = fn = 0
+    for it in labeled:
+        jf = it.get("judge_faithfulness")
+        judge_pass = jf is not None and float(jf) >= thr
+        human_pass = bool(it["human_pass"])
+        if judge_pass and human_pass:
+            tp += 1
+        elif not judge_pass and not human_pass:
+            tn += 1
+        elif judge_pass and not human_pass:
+            fp += 1
+        else:
+            fn += 1
+
+    n = len(labeled)
+    agree = tp + tn
+    print(f"\n══ Calibration agreement: {label_path} ══")
+    print(f"  threshold:  judge_pass = faithfulness >= {thr}")
+    print(f"  labeled:    {n}/{len(items)} items (unlabeled skipped)")
+    verdict = "✓ ≥90%" if agree / n >= 0.9 else "✗ < 90% — revise the judge prompt or threshold"
+    print(f"  agreement:  {agree}/{n} = {agree / n:.0%}   {verdict}")
+    print(f"  confusion:  judge✓human✓={tp}  judge✗human✗={tn}  "
+          f"judge✓human✗={fp} (too lenient)  judge✗human✓={fn} (too strict)")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=pathlib.Path, help="Path to a config yaml")
@@ -154,10 +239,17 @@ def main():
     parser.add_argument("--runs", type=int, default=1, help="RAGAS runs per config (spec calls for 3)")
     parser.add_argument("--no-ragas", action="store_true", help="Skip RAGAS — retrieval metrics only")
     parser.add_argument("--limit", type=int, default=None, help="Only evaluate the first N questions (budget / smoke tests)")
+    parser.add_argument("--calibrate", action="store_true", help="Write a per-question calibration file (faithfulness + blank human_pass) for --config")
+    parser.add_argument("--agreement", type=pathlib.Path, help="Read a labeled calibration file and report judge↔human agreement")
     args = parser.parse_args()
 
+    # Agreement check reads a labeled file — no models/DB needed, so handle it and exit.
+    if args.agreement:
+        compute_agreement(args.agreement)
+        return
+
     if not args.config and not args.compare:
-        parser.error("Pass either --config or --compare.")
+        parser.error("Pass --config, --compare, or --agreement.")
 
     qa_set = load_qa_set(args.qa_set)
     if not qa_set:
@@ -169,6 +261,14 @@ def main():
     config_paths = args.compare if args.compare else [args.config]
     need_reranker = any(load_config(p).get("rerank", False) for p in config_paths)
     resources = load_resources(load_reranker=need_reranker)
+
+    if args.calibrate:
+        if not args.config:
+            parser.error("--calibrate requires --config (a single config).")
+        run_calibration_dump(args.config, args.qa_set, resources, limit=args.limit)
+        resources["db"].close()
+        print("\nDone.")
+        return
 
     results = []
     for config_path in config_paths:

@@ -107,6 +107,39 @@ def run_ragas(
 
     Returns a dict of metric_name → mean score over the cases.
     """
+    df, selected = _evaluate_df(cases, judge_provider, judge_model, metrics)
+    # `df` has one column per metric. Take the column means for the selected metrics.
+    scores: dict[str, float] = {}
+    for metric in selected:
+        if metric in df.columns:
+            col = df[metric].dropna()
+            scores[metric] = float(col.mean()) if not col.empty else float("nan")
+        else:
+            scores[metric] = float("nan")
+    return scores
+
+
+def run_ragas_rows(
+    cases: list[dict],
+    judge_provider: str = "groq",
+    judge_model: str | None = None,
+    metrics: list[str] | None = None,
+) -> list[dict]:
+    """Like run_ragas but return PER-ROW scores (aligned to `cases` order) instead of means —
+    used by the calibration dump so each question's judge score sits next to a human label."""
+    df, selected = _evaluate_df(cases, judge_provider, judge_model, metrics)
+    rows: list[dict] = []
+    for i in range(len(cases)):
+        row: dict = {}
+        for metric in selected:
+            v = df[metric].iloc[i] if (metric in df.columns and i < len(df)) else None
+            row[metric] = float(v) if (v is not None and v == v) else None  # NaN -> None
+        rows.append(row)
+    return rows
+
+
+def _evaluate_df(cases, judge_provider, judge_model, metrics):
+    """Shared RAGAS run: build the dataset, run the selected metrics, return (per-row df, selected)."""
     # ragas 0.4.x hard-imports langchain_community.chat_models.vertexai, which was removed
     # in langchain-community 1.x. We never use VertexAI, so satisfy the dead import with a stub.
     import sys
@@ -129,6 +162,7 @@ def run_ragas(
     )
     from ragas.llms import LangchainLLMWrapper
     from ragas.embeddings import LangchainEmbeddingsWrapper
+    from ragas.run_config import RunConfig
     from datasets import Dataset
 
     judge = LangchainLLMWrapper(_build_judge(judge_provider, judge_model))
@@ -157,7 +191,6 @@ def run_ragas(
     if unknown:
         raise ValueError(f"Unknown ragas_metrics {unknown}; choose from {list(_ALL)}.")
 
-    from ragas.run_config import RunConfig
     result = evaluate(
         dataset,
         metrics=[_ALL[m] for m in selected],
@@ -168,14 +201,4 @@ def run_ragas(
         run_config=RunConfig(timeout=300, max_workers=3),
         raise_exceptions=False,
     )
-
-    # `result` is a RAGAS Result object; .to_pandas() has one column per metric.
-    # Take the column means for the selected metrics.
-    df = result.to_pandas()
-    scores: dict[str, float] = {}
-    for metric in selected:
-        if metric in df.columns:
-            scores[metric] = float(df[metric].dropna().mean()) if not df[metric].dropna().empty else float("nan")
-        else:
-            scores[metric] = float("nan")
-    return scores
+    return result.to_pandas(), selected
