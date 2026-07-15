@@ -42,7 +42,8 @@ def load_resources(load_reranker: bool = True) -> dict:
     if base_url:
         from openai import OpenAI
         print(f"Using local LLM endpoint: {base_url} (model: {LLM_MODEL})")
-        llm = OpenAI(base_url=base_url, api_key=os.environ.get("LLM_API_KEY", "ollama"))
+        # CPU-served thinking models can take >10 min/call; the client default (600s) aborts them.
+        llm = OpenAI(base_url=base_url, api_key=os.environ.get("LLM_API_KEY", "ollama"), timeout=1800.0)
     else:
         llm = Groq(api_key=os.environ["GROQ_API_KEY"])
 

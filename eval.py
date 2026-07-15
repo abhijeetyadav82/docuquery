@@ -115,6 +115,9 @@ def compute_generation_metrics(cases: list[dict], config: dict, n_runs: int) -> 
             judge_model=config.get("judge_model"),
             metrics=config.get("ragas_metrics"),
         )
+        # Log each pass's scores immediately — a multi-hour CPU run can die late, and the
+        # per-run numbers in the log are then the only surviving output.
+        print(f"    run {run_idx + 1} scores: {scores}", flush=True)
         for k, v in scores.items():
             per_metric.setdefault(k, []).append(v)
     return per_metric

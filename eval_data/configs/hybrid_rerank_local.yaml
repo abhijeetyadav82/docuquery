@@ -11,7 +11,7 @@ rerank: true
 top_k: 5
 
 judge_provider: local
-judge_model: qwen3-4b:latest   # exact id from GET /v1/models on the Ollama server
+judge_model: qwen3:4b-8k   # exact id from GET /v1/models (fresh pull on the CPU laptop)
 
 # Calibration loop: run only the metric we calibrate (faithfulness = groundedness) plus
 # cheap answer_relevancy. The slow context_* metrics overlap with deterministic Recall@k/MRR;

@@ -74,7 +74,10 @@ def _build_judge(judge_provider: str, judge_model: str | None):
             temperature=0.0,
             base_url=base_url,
             api_key=os.environ.get("LLM_API_KEY", "ollama"),
-            max_tokens=2048,
+            # Thinking models spend most of the budget inside <think>; 2048 gets the JSON
+            # verdict truncated (→ NaN rows). 4096 still fits in the 8k server context.
+            max_tokens=4096,
+            timeout=1800,
         )
     else:
         raise ValueError(f"Unknown judge_provider: {judge_provider}. Use 'groq', 'openai', or 'local'.")
@@ -196,9 +199,10 @@ def _evaluate_df(cases, judge_provider, judge_model, metrics):
         metrics=[_ALL[m] for m in selected],
         llm=judge,
         embeddings=emb,
-        # A local single-GPU server can't take RAGAS's default 16-way concurrency; keep it
-        # gentle and give each judge call a generous timeout.
-        run_config=RunConfig(timeout=300, max_workers=3),
+        # A local single-GPU server can't take RAGAS's default 16-way concurrency. On a
+        # CPU-only server requests serialize, so concurrent workers just queue and blow
+        # the timeout: one worker, and a timeout sized for ~10 min/call thinking models.
+        run_config=RunConfig(timeout=1800, max_workers=1),
         raise_exceptions=False,
     )
     return result.to_pandas(), selected
