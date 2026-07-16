@@ -5,6 +5,7 @@ then pass the resulting dict into `retrieve()` and `generate()`.
 """
 import os
 
+import httpx
 import psycopg2
 from pgvector.psycopg2 import register_vector
 from rank_bm25 import BM25Okapi
@@ -15,11 +16,13 @@ from app.prompts import PROMPT_TEXT, PROMPT_VERSION
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "BAAI/bge-reranker-base"
-LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_MODEL = os.environ.get("LLM_MODEL", "llama-3.3-70b-versatile")
 STRATEGIES = ["fixed", "recursive", "semantic"]
 CANDIDATE_POOL = 50
 RERANK_CANDIDATES = 25
 RRF_K = 60
+# SP7: ColBERT runs as a sidecar in its own venv (see colbert_ext/service.py).
+COLBERT_SERVICE_URL = os.environ.get("COLBERT_SERVICE_URL", "http://127.0.0.1:8010")
 
 
 def load_resources(load_reranker: bool = True) -> dict:
@@ -65,21 +68,25 @@ def load_resources(load_reranker: bool = True) -> dict:
     }
 
 
-def retrieve_vector(question: str, k: int, strategy: str, resources: dict) -> list[dict]:
+def retrieve_vector(
+    question: str, k: int, strategy: str, resources: dict, papers: list[str] | None = None
+) -> list[dict]:
     embedder: SentenceTransformer = resources["embedder"]
     conn = resources["db"]
     q_emb = embedder.encode([question])[0].tolist()
+    paper_filter = "AND document_name = ANY(%s)" if papers else ""
+    params: tuple = (q_emb, strategy) + ((papers,) if papers else ()) + (q_emb, k)
     cur = conn.cursor()
     cur.execute(
-        """
+        f"""
         SELECT id, document_name, chunk_text, page_num,
                1 - (embedding <=> %s::vector) AS score
         FROM chunks
-        WHERE strategy = %s
+        WHERE strategy = %s {paper_filter}
         ORDER BY embedding <=> %s::vector
         LIMIT %s
         """,
-        (q_emb, strategy, q_emb, k),
+        params,
     )
     rows = cur.fetchall()
     cur.close()
@@ -89,14 +96,19 @@ def retrieve_vector(question: str, k: int, strategy: str, resources: dict) -> li
     ]
 
 
-def retrieve_keyword(question: str, k: int, strategy: str, resources: dict) -> list[dict]:
+def retrieve_keyword(
+    question: str, k: int, strategy: str, resources: dict, papers: list[str] | None = None
+) -> list[dict]:
     bm25_data = resources["bm25"].get(strategy)
     if not bm25_data:
         return []
     tokens = question.lower().split()
     scores = bm25_data["index"].get_scores(tokens)
-    ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:k]
     corpus = bm25_data["corpus"]
+    idx = range(len(scores))
+    if papers:  # post-filter; BM25 IDF stays corpus-wide
+        idx = [i for i in idx if corpus[i]["doc"] in papers]
+    ranked = sorted(idx, key=lambda i: scores[i], reverse=True)[:k]
     return [
         {
             "chunk_id": corpus[i]["id"],
@@ -106,6 +118,51 @@ def retrieve_keyword(question: str, k: int, strategy: str, resources: dict) -> l
             "score": float(scores[i]),
         }
         for i in ranked
+    ]
+
+
+def retrieve_colbert(question: str, k: int, resources: dict) -> list[dict]:
+    """Late-interaction retrieval via the ColBERT sidecar (SP7).
+
+    The sidecar indexes fixed-strategy chunks for a 2-paper slice of the
+    corpus, keyed by pgvector chunk id — metadata is joined back from Postgres
+    here so results look identical to the other modes' output.
+    """
+    try:
+        resp = httpx.post(
+            f"{COLBERT_SERVICE_URL}/search",
+            json={"question": question, "k": k},
+            timeout=60.0,
+        )
+        resp.raise_for_status()
+    except httpx.HTTPError as e:
+        raise RuntimeError(
+            f"ColBERT sidecar unreachable at {COLBERT_SERVICE_URL} "
+            f"(start it with ./colbert_ext/run_service.sh): {e}"
+        ) from e
+    hits = resp.json()["results"]
+    if not hits:
+        return []
+
+    ids = [h["chunk_id"] for h in hits]
+    scores = {h["chunk_id"]: h["score"] for h in hits}
+    cur = resources["db"].cursor()
+    cur.execute(
+        "SELECT id, document_name, chunk_text, page_num FROM chunks WHERE id = ANY(%s)",
+        (ids,),
+    )
+    by_id = {r[0]: r for r in cur.fetchall()}
+    cur.close()
+    return [
+        {
+            "chunk_id": cid,
+            "document_name": by_id[cid][1],
+            "chunk_text": by_id[cid][2],
+            "page_num": by_id[cid][3],
+            "score": scores[cid],
+        }
+        for cid in ids
+        if cid in by_id
     ]
 
 
@@ -144,20 +201,28 @@ def retrieve(
     strategy: str,
     rerank: bool,
     resources: dict,
+    papers: list[str] | None = None,
 ) -> list[dict]:
-    """Top-level retrieval: dispatches to vector/keyword/hybrid + optional rerank."""
+    """Top-level retrieval: dispatches to vector/keyword/hybrid/colbert + optional rerank.
+
+    `papers` restricts retrieval to a subset of documents. mode=colbert ignores
+    `strategy` and `papers` — its sidecar index is fixed-strategy chunks over
+    the papers chosen at index-build time (colbert_ext/build_index.py).
+    """
     candidate_k = RERANK_CANDIDATES if rerank else top_k
 
     if mode == "vector":
-        chunks = retrieve_vector(question, candidate_k, strategy, resources)
+        chunks = retrieve_vector(question, candidate_k, strategy, resources, papers)
     elif mode == "keyword":
-        chunks = retrieve_keyword(question, candidate_k, strategy, resources)
+        chunks = retrieve_keyword(question, candidate_k, strategy, resources, papers)
     elif mode == "hybrid":
-        vec = retrieve_vector(question, CANDIDATE_POOL, strategy, resources)
-        kw = retrieve_keyword(question, CANDIDATE_POOL, strategy, resources)
+        vec = retrieve_vector(question, CANDIDATE_POOL, strategy, resources, papers)
+        kw = retrieve_keyword(question, CANDIDATE_POOL, strategy, resources, papers)
         chunks = rrf([vec, kw])[:candidate_k]
+    elif mode == "colbert":
+        chunks = retrieve_colbert(question, candidate_k, resources)
     else:
-        raise ValueError(f"Unknown mode '{mode}'. Use: vector, keyword, hybrid")
+        raise ValueError(f"Unknown mode '{mode}'. Use: vector, keyword, hybrid, colbert")
 
     if rerank:
         return rerank_chunks(question, chunks, top_k, resources)

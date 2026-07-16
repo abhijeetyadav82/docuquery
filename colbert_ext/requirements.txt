@@ -1,0 +1,27 @@
+# SP7 — ColBERT sidecar venv (isolated from the main venv on purpose:
+# colbert-ai needs transformers 4.x, the main ragas/sentence-transformers
+# stack needs 5.x).
+#
+# Setup:
+#   python3.14 -m venv venv-colbert
+#   ./venv-colbert/bin/pip install -r colbert_ext/requirements.txt
+#   ./venv-colbert/bin/pip install --no-deps "ragatouille==0.0.9.post2"
+#
+# ragatouille is installed --no-deps because two of its pins can't be met on
+# Python 3.14 (`voyager` has no py3.14 build; legacy `langchain` 0.x is broken
+# there). Both are only used on training / integration paths SP7 never touches
+# and are stubbed at import time by colbert_ext/compat.py.
+# Pin <0.0.10: RAGatouille 0.0.10+ swaps the Stanford ColBERT backend for PyLate.
+
+colbert-ai
+faiss-cpu
+torch                    # CPU build is fine; add --extra-index-url https://download.pytorch.org/whl/cpu
+transformers<5           # colbert-ai 0.2.22 breaks on the transformers 5.x tied-weights rename
+langchain-core           # modern; satisfies ragatouille's langchain_core imports
+sentence-transformers
+fast_pytorch_kmeans
+srsly
+psutil
+flask                    # sidecar HTTP server
+psycopg2-binary          # chunk metadata from Postgres at index-build time
+python-dotenv

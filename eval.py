@@ -50,8 +50,12 @@ def load_qa_set(path: pathlib.Path) -> list[dict]:
     return data.get("questions", [])
 
 
-def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> list[dict]:
-    """For each question, retrieve chunks + generate an answer. Returns enriched cases."""
+def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict, with_answers: bool = True) -> list[dict]:
+    """For each question, retrieve chunks (+ generate an answer unless retrieval-only).
+
+    `with_answers=False` (--no-ragas) skips the LLM entirely — retrieval metrics
+    only need chunk ids, and generation is the expensive part of the token budget.
+    """
     cases = []
     for q in qa_set:
         chunks = retrieve(
@@ -61,8 +65,9 @@ def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> lis
             strategy=config["strategy"],
             rerank=config["rerank"],
             resources=resources,
+            papers=config.get("papers"),
         )
-        answer = generate(q["question"], chunks, resources)
+        answer = generate(q["question"], chunks, resources) if with_answers else ""
         cases.append({
             "id": q["id"],
             "question": q["question"],
@@ -103,16 +108,14 @@ def compute_generation_metrics(cases: list[dict], config: dict, n_runs: int) -> 
         }
         for c in cases
     ]
-    per_metric: dict[str, list[float]] = {
-        "faithfulness": [], "answer_relevancy": [],
-        "context_precision": [], "context_recall": [],
-    }
+    per_metric: dict[str, list[float]] = {}
     for run_idx in range(n_runs):
         print(f"  RAGAS run {run_idx + 1}/{n_runs} ...")
         scores = run_ragas(
             ragas_cases,
             judge_provider=config.get("judge_provider", "groq"),
             judge_model=config.get("judge_model"),
+            metrics=config.get("ragas_metrics"),
         )
         for k, v in scores.items():
             per_metric.setdefault(k, []).append(v)
@@ -124,7 +127,7 @@ def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: in
     qa_set = load_qa_set(qa_path)
     print(f"\n══ Config: {config['name']} ({len(qa_set)} questions, {n_runs} RAGAS run(s)) ══")
 
-    cases = run_retrieval_pass(qa_set, config, resources)
+    cases = run_retrieval_pass(qa_set, config, resources, with_answers=run_ragas)
     retrieval_metrics = compute_retrieval_metrics(cases)
 
     generation_metrics: dict[str, list[float]] = {}
@@ -157,6 +160,7 @@ def main():
     if not args.config and not args.compare:
         parser.error("Pass either --config or --compare.")
 
+    args.qa_set = args.qa_set.resolve()
     qa_set = load_qa_set(args.qa_set)
     if not qa_set:
         print(f"ERROR: empty QA set at {args.qa_set}")

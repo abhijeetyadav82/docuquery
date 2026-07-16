@@ -1,0 +1,18 @@
+# SP7 — ColBERT v2 late-interaction retrieval via the RAGatouille sidecar.
+# Requires the sidecar running: ./colbert_ext/run_service.sh
+# Run against the 2-paper subset: --qa-set eval_data/qa_set_colbert.yaml
+# (strategy is ignored for colbert; the index is fixed-strategy chunks over
+#  attention_is_all_you_need + dpr_dense_passage_retrieval)
+
+name: colbert
+mode: colbert
+strategy: fixed
+rerank: false
+top_k: 5
+
+judge_provider: groq
+judge_model: llama-3.1-8b-instant  # 70b free-tier TPD (100k) cannot fit a RAGAS run; 8b-instant has its own larger quota
+
+# Only the two SP7 metrics — context_* overlap the deterministic recall@k/MRR
+# and double the judge token cost.
+ragas_metrics: [faithfulness, answer_relevancy]
