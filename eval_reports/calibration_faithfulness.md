@@ -53,7 +53,8 @@ world*. To catch Q07-type errors you need answer-correctness scored against
   (`--calibrate` / `--agreement`) validated end-to-end.
 - **Done (2026-07-15):** full 50-question deterministic retrieval metrics
   (Recall@k, MRR) — see `eval_reports/hybrid_rerank_local_*.md` (retrieval-only report).
-- **Pending — full generation report (faithfulness / answer_relevancy over 50 Q × 3 runs):**
+- **Done (2026-07-17): full generation report — see "Full generation report" below.**
+- ~~Pending — full generation report (faithfulness / answer_relevancy over 50 Q × 3 runs):~~
   attempted 2026-07-14/15 on the CPU laptop (i5-7200U, 2 cores) serving `qwen3:4b`.
   The 50 generation answers completed in ~3.5 h (non-thinking `qwen3:4b-instruct`
   variant), but judging was infeasible on this hardware: the calibrated *thinking*
@@ -64,7 +65,33 @@ world*. To catch Q07-type errors you need answer-correctness scored against
   score logging) — this is purely a compute problem. Resume options and exact
   commands: see `SP5_PENDING.md` at the repo root.
 
-## Attempt log (2026-07-14/15) — why the generation numbers aren't here yet
+## Full generation report (2026-07-17) — SP5 closed
+
+Ran on the GPU laptop (RTX 3050 4 GB, Ollama 0.32, `qwen3-4b:latest`, 77% GPU offload,
+8k ctx) serving **both** generation and the judge. 50 questions × 3 RAGAS runs,
+`hybrid_rerank_local` config. Full report: `eval_reports/hybrid_rerank_local_20260717_030715.md`.
+
+| Metric | Score (mean ± std, 3 runs) |
+|---|---|
+| **faithfulness** (calibrated — the trustworthy metric) | **0.953 ± 0.002** |
+| answer_relevancy (uncalibrated, directional) | 0.845 ± 0.003 |
+
+Reading the numbers:
+
+- **Faithfulness 0.95 is consistent with the 10-Q calibration sample (~0.9+)** and the
+  ±0.002 std across runs says the non-thinking judge is highly repeatable. Per the
+  calibration above, treat this as: *answers rarely drift off their retrieved context* —
+  NOT as "95% of answers are factually right" (the Q07 lesson).
+- answer_relevancy is lower and unshadowed by human labels — directional only.
+- Retrieval metrics in the same report (recall@5 0.473, MRR 0.454) exactly reproduce the
+  2026-07-15 retrieval-only scorecard — deterministic pipeline confirmed.
+- Ops note: the judge ran non-thinking via `/no_think`, which the June `qwen3-4b:latest`
+  template honors. The 2026-07 re-pull of `qwen3:4b` **ignores** `/no_think` (new
+  template) and burns ~3k thinking tokens/call — if re-running, use `qwen3-4b:latest`
+  or wall time grows ~5×. Ollama ≥0.32 also returns reasoning in a separate field, so
+  `<think>`-stripping is now a no-op safety net rather than load-bearing.
+
+## Attempt log (2026-07-14/15) — why the generation numbers weren't here until the GPU run
 
 | What | Outcome |
 |---|---|
