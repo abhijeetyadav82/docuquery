@@ -122,8 +122,11 @@ def compute_generation_metrics(cases: list[dict], config: dict, n_runs: int) -> 
     return per_metric
 
 
-def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict) -> dict:
+def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict, judge_overrides: dict | None = None) -> dict:
     config = load_config(config_path)
+    # CLI --judge-provider/--judge-model beat the config file — lets the same committed
+    # configs run against Groq or a local server without editing yaml.
+    config.update({k: v for k, v in (judge_overrides or {}).items() if v})
     qa_set = load_qa_set(qa_path)
     print(f"\n══ Config: {config['name']} ({len(qa_set)} questions, {n_runs} RAGAS run(s)) ══")
 
@@ -155,6 +158,8 @@ def main():
     parser.add_argument("--qa-set", type=pathlib.Path, default=ROOT / "eval_data" / "qa_set.yaml")
     parser.add_argument("--runs", type=int, default=1, help="RAGAS runs per config (spec calls for 3)")
     parser.add_argument("--no-ragas", action="store_true", help="Skip RAGAS — retrieval metrics only")
+    parser.add_argument("--judge-provider", choices=["groq", "openai", "local"], help="Override judge_provider from the config")
+    parser.add_argument("--judge-model", help="Override judge_model from the config")
     args = parser.parse_args()
 
     if not args.config and not args.compare:
@@ -174,7 +179,10 @@ def main():
 
     results = []
     for config_path in config_paths:
-        result = evaluate_config(config_path, args.qa_set, args.runs, not args.no_ragas, resources)
+        result = evaluate_config(
+            config_path, args.qa_set, args.runs, not args.no_ragas, resources,
+            judge_overrides={"judge_provider": args.judge_provider, "judge_model": args.judge_model},
+        )
         results.append(result)
 
     if args.compare and len(results) > 1:

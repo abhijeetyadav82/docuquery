@@ -4,6 +4,7 @@ The FastAPI lifespan and the eval CLI both call `load_resources()` once at start
 then pass the resulting dict into `retrieve()` and `generate()`.
 """
 import os
+import re
 
 import httpx
 import psycopg2
@@ -39,7 +40,17 @@ def load_resources(load_reranker: bool = True) -> dict:
     conn = psycopg2.connect(os.environ["DATABASE_URL"])
     register_vector(conn)
 
-    groq = Groq(api_key=os.environ["GROQ_API_KEY"])
+    # LLM client: a local OpenAI-compatible server (e.g. Ollama) when LLM_BASE_URL is
+    # set, otherwise Groq. Both expose the same .chat.completions.create() interface,
+    # so generate() is unchanged either way. (Ported from sp5.)
+    base_url = os.environ.get("LLM_BASE_URL")
+    if base_url:
+        from openai import OpenAI
+        print(f"Using local LLM endpoint: {base_url} (model: {LLM_MODEL})")
+        # CPU-served thinking models can take >10 min/call; the client default (600s) aborts them.
+        llm = OpenAI(base_url=base_url, api_key=os.environ.get("LLM_API_KEY", "ollama"), timeout=1800.0)
+    else:
+        llm = Groq(api_key=os.environ["GROQ_API_KEY"])
 
     print("Building BM25 indices ...")
     cur = conn.cursor()
@@ -63,7 +74,8 @@ def load_resources(load_reranker: bool = True) -> dict:
         "embedder": embedder,
         "reranker": reranker,
         "db": conn,
-        "groq": groq,
+        "llm": llm,
+        "llm_is_local": bool(base_url),
         "bm25": bm25,
     }
 
@@ -239,13 +251,25 @@ def build_prompt(question: str, chunks: list[dict]) -> str:
     return PROMPT_TEXT.format(context=context, question=question)
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def _strip_think(text: str) -> str:
+    """Drop a <think>…</think> block (Qwen3 & other hybrid-reasoning models emit one on
+    every reply). No-op for models that never emit it (e.g. Groq llama)."""
+    return _THINK_RE.sub("", text or "").strip()
+
+
 def generate(question: str, chunks: list[dict], resources: dict, temperature: float = 0.1) -> str:
     """Run the LLM on (question, retrieved chunks). Returns the answer string."""
     prompt = build_prompt(question, chunks)
-    groq_client: Groq = resources["groq"]
-    completion = groq_client.chat.completions.create(
+    if resources.get("llm_is_local"):
+        # Local hybrid-reasoning models (Qwen3): skip the reasoning pass for generation —
+        # we want a concise grounded answer, not a chain of thought we'd discard anyway.
+        prompt += "\n\n/no_think"
+    completion = resources["llm"].chat.completions.create(
         model=LLM_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=temperature,
     )
-    return completion.choices[0].message.content.strip()
+    return _strip_think(completion.choices[0].message.content)
