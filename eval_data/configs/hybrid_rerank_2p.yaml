@@ -1,0 +1,18 @@
+# SP7 comparison row — hybrid + bge-reranker-base cross-encoder, restricted to
+# the same 2 papers the ColBERT index covers. This is the config ColBERT has
+# to beat (or match) to be interesting.
+# Run against: --qa-set eval_data/qa_set_colbert.yaml
+
+name: hybrid_rerank_2p
+mode: hybrid
+strategy: fixed
+rerank: true
+top_k: 5
+papers: [attention_is_all_you_need, dpr_dense_passage_retrieval]
+
+judge_provider: groq
+judge_model: llama-3.1-8b-instant  # 70b free-tier TPD (100k) cannot fit a RAGAS run; 8b-instant has its own larger quota
+
+# Only the two SP7 metrics — context_* overlap the deterministic recall@k/MRR
+# and double the judge token cost.
+ragas_metrics: [faithfulness, answer_relevancy]

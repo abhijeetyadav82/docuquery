@@ -1,21 +1,18 @@
-# +colbert — late-interaction retrieval via ColBERT v2 (PLAID engine) sidecar.
-#
-# Requires:
-#   - venv-colbert (Python 3.12) with ragatouille installed
-#   - colbert index built: python colbert_server/build_index.py
-#   - sidecar running: python colbert_server/server.py
-#
-# Indexed scope is BOUNDED to 2 papers (attention_is_all_you_need, lora)
-# because ColBERT's storage cost is ~100× a single-vector index.
-# Retrieval metrics (Recall@k, MRR) for questions whose answers live in
-# OTHER papers will score 0 — that's expected; ColBERT can only retrieve
-# from what it indexed.
+# SP7 — ColBERT v2 late-interaction retrieval via the RAGatouille sidecar.
+# Requires the sidecar running: ./colbert_ext/run_service.sh
+# Run against the 2-paper subset: --qa-set eval_data/qa_set_colbert.yaml
+# (strategy is ignored for colbert; the index is fixed-strategy chunks over
+#  attention_is_all_you_need + dpr_dense_passage_retrieval)
 
 name: colbert
 mode: colbert
-strategy: fixed   # mostly ignored — colbert doesn't filter by strategy at query time
+strategy: fixed
 rerank: false
 top_k: 5
 
 judge_provider: groq
-judge_model: llama-3.3-70b-versatile
+judge_model: llama-3.1-8b-instant  # 70b free-tier TPD (100k) cannot fit a RAGAS run; 8b-instant has its own larger quota
+
+# Only the two SP7 metrics — context_* overlap the deterministic recall@k/MRR
+# and double the judge token cost.
+ragas_metrics: [faithfulness, answer_relevancy]

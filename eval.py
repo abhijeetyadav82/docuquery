@@ -50,8 +50,12 @@ def load_qa_set(path: pathlib.Path) -> list[dict]:
     return data.get("questions", [])
 
 
-def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> list[dict]:
-    """For each question, retrieve chunks + generate an answer. Returns enriched cases."""
+def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict, with_answers: bool = True) -> list[dict]:
+    """For each question, retrieve chunks (+ generate an answer unless retrieval-only).
+
+    `with_answers=False` (--no-ragas) skips the LLM entirely — retrieval metrics
+    only need chunk ids, and generation is the expensive part of the token budget.
+    """
     cases = []
     for q in qa_set:
         chunks = retrieve(
@@ -61,8 +65,9 @@ def run_retrieval_pass(qa_set: list[dict], config: dict, resources: dict) -> lis
             strategy=config["strategy"],
             rerank=config["rerank"],
             resources=resources,
+            papers=config.get("papers"),
         )
-        answer = generate(q["question"], chunks, resources)
+        answer = generate(q["question"], chunks, resources) if with_answers else ""
         cases.append({
             "id": q["id"],
             "question": q["question"],
@@ -103,28 +108,29 @@ def compute_generation_metrics(cases: list[dict], config: dict, n_runs: int) -> 
         }
         for c in cases
     ]
-    per_metric: dict[str, list[float]] = {
-        "faithfulness": [], "answer_relevancy": [],
-        "context_precision": [], "context_recall": [],
-    }
+    per_metric: dict[str, list[float]] = {}
     for run_idx in range(n_runs):
         print(f"  RAGAS run {run_idx + 1}/{n_runs} ...")
         scores = run_ragas(
             ragas_cases,
             judge_provider=config.get("judge_provider", "groq"),
             judge_model=config.get("judge_model"),
+            metrics=config.get("ragas_metrics"),
         )
         for k, v in scores.items():
             per_metric.setdefault(k, []).append(v)
     return per_metric
 
 
-def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict) -> dict:
+def evaluate_config(config_path: pathlib.Path, qa_path: pathlib.Path, n_runs: int, run_ragas: bool, resources: dict, judge_overrides: dict | None = None) -> dict:
     config = load_config(config_path)
+    # CLI --judge-provider/--judge-model beat the config file — lets the same committed
+    # configs run against Groq or a local server without editing yaml.
+    config.update({k: v for k, v in (judge_overrides or {}).items() if v})
     qa_set = load_qa_set(qa_path)
     print(f"\n══ Config: {config['name']} ({len(qa_set)} questions, {n_runs} RAGAS run(s)) ══")
 
-    cases = run_retrieval_pass(qa_set, config, resources)
+    cases = run_retrieval_pass(qa_set, config, resources, with_answers=run_ragas)
     retrieval_metrics = compute_retrieval_metrics(cases)
 
     generation_metrics: dict[str, list[float]] = {}
@@ -152,11 +158,14 @@ def main():
     parser.add_argument("--qa-set", type=pathlib.Path, default=ROOT / "eval_data" / "qa_set.yaml")
     parser.add_argument("--runs", type=int, default=1, help="RAGAS runs per config (spec calls for 3)")
     parser.add_argument("--no-ragas", action="store_true", help="Skip RAGAS — retrieval metrics only")
+    parser.add_argument("--judge-provider", choices=["groq", "openai", "local"], help="Override judge_provider from the config")
+    parser.add_argument("--judge-model", help="Override judge_model from the config")
     args = parser.parse_args()
 
     if not args.config and not args.compare:
         parser.error("Pass either --config or --compare.")
 
+    args.qa_set = args.qa_set.resolve()
     qa_set = load_qa_set(args.qa_set)
     if not qa_set:
         print(f"ERROR: empty QA set at {args.qa_set}")
@@ -170,7 +179,10 @@ def main():
 
     results = []
     for config_path in config_paths:
-        result = evaluate_config(config_path, args.qa_set, args.runs, not args.no_ragas, resources)
+        result = evaluate_config(
+            config_path, args.qa_set, args.runs, not args.no_ragas, resources,
+            judge_overrides={"judge_provider": args.judge_provider, "judge_model": args.judge_model},
+        )
         results.append(result)
 
     if args.compare and len(results) > 1:

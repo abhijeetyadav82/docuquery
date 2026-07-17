@@ -1,0 +1,121 @@
+# SP7 generation-metrics subset — the 10 attention_is_all_you_need questions.
+# Generation metrics (RAGAS) are token-hungry; 10 questions x 4 configs fits the
+# free-tier daily budget where the full 20 does not. Derived from qa_set.yaml.
+
+questions:
+- id: Q01
+  question: How is scaled dot-product attention computed in the Transformer?
+  ground_truth_answer: 'Scaled dot-product attention computes Attention(Q,K,V) = softmax(QK^T / √dk)·V:
+    the dot products of the query with all keys are divided by √dk, passed through a softmax to obtain
+    weights, and used to take a weighted sum of the values V.
+
+    '
+  gold_chunk_ids:
+  - 1654
+  - 1655
+  papers:
+  - attention_is_all_you_need
+- id: Q02
+  question: Why does the Transformer scale the dot products by 1/√dk?
+  ground_truth_answer: 'For large dk the dot products grow large in magnitude, pushing the softmax into
+    regions where it has extremely small gradients. Dividing by √dk counteracts this effect and keeps
+    gradients stable during training.
+
+    '
+  gold_chunk_ids:
+  - 1656
+  papers:
+  - attention_is_all_you_need
+- id: Q03
+  question: What does multi-head attention let the model do that a single attention head cannot?
+  ground_truth_answer: 'Multi-head attention runs several scaled-dot-product attention layers in parallel
+    (the base model uses h = 8 heads). Projecting Q, K, and V into multiple lower-dimensional subspaces
+    lets the model jointly attend to information from different representation subspaces at different
+    positions, which a single head, being averaged, cannot.
+
+    '
+  gold_chunk_ids:
+  - 1658
+  papers:
+  - attention_is_all_you_need
+- id: Q04
+  question: What are the two sub-layers in each encoder layer of the Transformer?
+  ground_truth_answer: 'Each encoder layer has two sub-layers: a multi-head self-attention mechanism and
+    a position-wise fully-connected feed-forward network. A residual connection wraps each sub-layer,
+    followed by layer normalization, and all sub-layers output dimension dmodel = 512.
+
+    '
+  gold_chunk_ids:
+  - 1651
+  - 1652
+  papers:
+  - attention_is_all_you_need
+- id: Q05
+  question: How does the Transformer inject information about token order?
+  ground_truth_answer: 'Because it has no recurrence or convolution, the Transformer adds positional encodings
+    to the input embeddings. It uses fixed sinusoidal encodings (sine and cosine functions of different
+    frequencies) with the same dimension dmodel as the embeddings, so the two can be summed.
+
+    '
+  gold_chunk_ids:
+  - 1663
+  - 1664
+  papers:
+  - attention_is_all_you_need
+- id: Q06
+  question: What is the inner-layer dimensionality of the Transformer's feed-forward network?
+  ground_truth_answer: 'The position-wise feed-forward network has inner-layer dimensionality d_ff = 2048,
+    with input and output dimensionality dmodel = 512.
+
+    '
+  gold_chunk_ids:
+  - 1661
+  papers:
+  - attention_is_all_you_need
+- id: Q07
+  question: What optimizer and learning-rate schedule were used to train the Transformer?
+  ground_truth_answer: 'The model is trained with the Adam optimizer (β1 = 0.9, β2 = 0.98, ε = 1e-9) and
+    a custom schedule: the learning rate increases linearly for the first warmup_steps = 4000 steps, then
+    decreases proportionally to the inverse square root of the step number.
+
+    '
+  gold_chunk_ids:
+  - 1670
+  - 1671
+  papers:
+  - attention_is_all_you_need
+- id: Q08
+  question: What regularization techniques does the Transformer use during training?
+  ground_truth_answer: 'It applies residual dropout — dropout on the output of each sub-layer and on the
+    sums of the embeddings and positional encodings, at rate Pdrop = 0.1 for the base model — together
+    with label smoothing of value ε_ls = 0.1.
+
+    '
+  gold_chunk_ids:
+  - 1671
+  - 1673
+  papers:
+  - attention_is_all_you_need
+- id: Q09
+  question: What BLEU score did the big Transformer achieve on WMT 2014 English-to-German?
+  ground_truth_answer: 'The big Transformer reached 28.4 BLEU on the WMT 2014 English-to-German task,
+    a new state of the art (and 41.8 BLEU on English-to-French), at a fraction of the training cost of
+    previous models.
+
+    '
+  gold_chunk_ids:
+  - 1642
+  - 1672
+  papers:
+  - attention_is_all_you_need
+- id: Q10
+  question: Why does self-attention have an advantage over recurrence for long-range dependencies?
+  ground_truth_answer: 'In self-attention every position connects to every other position with O(1) sequential
+    operations and a maximum path length of O(1), whereas recurrence needs O(n) sequential steps. The
+    shorter path length between any two positions makes it easier to learn long-range dependencies.
+
+    '
+  gold_chunk_ids:
+  - 1662
+  papers:
+  - attention_is_all_you_need

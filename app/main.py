@@ -149,7 +149,7 @@ def query(req: QueryRequest):
 
     chunks, sources, prompt = _retrieve_and_prompt(req, query_emb)
 
-    completion = _resources["groq"].chat.completions.create(
+    completion = _resources["llm"].chat.completions.create(
         model=LLM_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.1,
@@ -219,7 +219,7 @@ def query_stream(req: QueryRequest):
 
         full_answer_parts: list[str] = []
         try:
-            stream = _resources["groq"].chat.completions.create(
+            stream = _resources["llm"].chat.completions.create(
                 model=LLM_MODEL,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,

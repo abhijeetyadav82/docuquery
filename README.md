@@ -197,7 +197,7 @@ Ask a question against the ingested documents.
 |---|---|---|---|
 | `question` | string | required | Natural language question |
 | `top_k` | int | 5 | Number of chunks to return |
-| `mode` | string | `hybrid` | `vector`, `keyword`, or `hybrid` |
+| `mode` | string | `hybrid` | `vector`, `keyword`, `hybrid`, or `colbert` (SP7 — needs the sidecar running) |
 | `strategy` | string | `fixed` | Chunking strategy: `fixed`, `recursive`, `semantic` |
 | `rerank` | bool | `true` | Cross-encoder reranking (hybrid top-25 → bge-reranker → top-k) |
 
@@ -302,11 +302,13 @@ docuquery/
 ├── eval.py                 # SP5: CLI — python eval.py --config eval_data/configs/baseline.yaml
 ├── eval_data/
 │   ├── qa_set.yaml         # SP5: labeled QA set (you fill this in — 50 questions)
-│   └── configs/            # SP5+SP7: baseline / hybrid / hybrid_rerank / colbert
-├── colbert_server/         # SP7: ColBERT sidecar (Python 3.12 venv)
-│   ├── README.md           #      setup, build, run, caveats
-│   ├── build_index.py      #      pull chunks → ragatouille index
-│   └── server.py           #      FastAPI :8001, POST /search
+│   ├── qa_set_colbert.yaml # SP7: the 20-question subset covering the 2 ColBERT-indexed papers
+│   └── configs/            # SP5: baseline / hybrid / hybrid_rerank; SP7: *_2p.yaml + colbert.yaml
+├── colbert_ext/             # SP7: ColBERT sidecar (own venv — see colbert_ext/requirements.txt)
+│   ├── compat.py           # py3.14 import stubs for RAGatouille's unused training deps
+│   ├── build_index.py      # pgvector chunks → PLAID index (chunk id = document_id)
+│   ├── service.py          # Flask sidecar: POST /search → [{chunk_id, score}]
+│   └── run_service.sh      # start the sidecar on :8010
 ├── db/
 │   ├── init.sql           # Creates chunks table + ivfflat index
 │   └── migrate_sp2.sql    # Adds strategy column (run once after SP1)
@@ -364,7 +366,7 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 4 | Reranking (bge-reranker-base) | ✅ Done |
 | 5 | Evaluation pipeline (RAGAS + calibrated judge) | 🚧 Scaffolding done; labels pending |
 | 6 | Production polish (streaming, citations, Redis cache, prompt versioning) | ✅ Done |
-| 7 | ColBERT v2 via RAGatouille | ✅ Done via sidecar (Python 3.12 venv — see `colbert_server/README.md`) |
+| 7 | ColBERT v2 via RAGatouille | ✅ Done (isolated venv + sidecar; see below) |
 
 ## Production polish (SP6)
 
@@ -427,33 +429,87 @@ To roll a new version: save the new template as `prompts/answer_v2.txt`, change 
         └──────────────────┘  └──────────────────┘
 ```
 
-## ColBERT v2 (SP7)
+## ColBERT v2 late interaction (SP7)
 
-ColBERT replaces "embed-and-cosine" with **late interaction** — instead of pooling each document into a single vector, ColBERT keeps the per-token embeddings and, at query time, scores each query token against every document token (MaxSim) and sums. This means a query and a doc that share *some* important token can score high even when their pooled vectors don't.
+`mode=colbert` retrieves with [ColBERT v2](https://arxiv.org/abs/2112.01488) (PLAID engine, via RAGatouille) over a bounded slice of the corpus — 2 of the 5 papers (*Attention Is All You Need* + *DPR*), 129 fixed-strategy chunks. Bounded on purpose: token-level indexes are the storage-expensive end of retrieval, and the point of SP7 is a measured comparison, not a full migration.
 
-### MaxSim vs cosine-over-pooled (2-paragraph version)
+### MaxSim vs pooled-vector cosine
 
-Standard bi-encoder retrieval (what SP1 does) encodes each chunk into one ~384-float vector. Retrieval is `cosine(q_vec, doc_vec)`. Cheap (one dot product per chunk), but the pooling step destroys fine-grained token information — a chunk containing a critical 3-word phrase gets averaged with hundreds of irrelevant tokens around it.
+A bi-encoder like MiniLM runs the whole chunk through the encoder and then *pools* all token embeddings into one 384-dim vector — averaging away which individual words carried the meaning. Retrieval is then a single cosine comparison between two pooled summaries. That's cheap (one vector per chunk) but lossy: a query like "why scale by 1/√dk" has to hope the *summary* of the right chunk lands near the *summary* of the question, even though only a couple of sentences in the chunk are actually about scaling.
 
-ColBERT v2 keeps a small (~128-dim) vector *per token* in both query and document. Scoring is `MaxSim`: for each query token `q_i`, take the maximum cosine similarity against any document token; sum across query tokens. Effectively a query token can "find" the most relevant point in the document, no matter where it lives. The PLAID engine makes this tractable at scale via residual compression + centroid-based pruning. Cost: a ColBERT index is roughly **~100× larger** than a single-vector index of the same corpus (per the spec note; we measure our actual ratio in `colbert_server/README.md`).
+ColBERT skips the pooling. Every token in the document keeps its own contextualized 128-dim vector (precomputed at index time), and every token in the query gets one at search time. The score is **MaxSim**: each query token independently finds the single document token it matches best, and those per-token maxima are summed — `score(q,d) = Σᵢ maxⱼ (qᵢ·dⱼ)`. The interaction between query and document happens *late* (after encoding, at the token level), so it keeps the bi-encoder's precomputability while recovering the term-level matching a cross-encoder gets by re-reading the pair together. The price is storing L_d vectors per chunk instead of one.
 
-### How it's wired here
+### Measured storage tradeoff (same 129 chunks)
 
+| Representation | On disk | Ratio |
+|---|---|---|
+| Single-vector (all-MiniLM-L6-v2, 384-dim fp32) | 0.20 MB | 1× |
+| ColBERT v2 PLAID index (22,338 token vectors, residual-compressed) | 2.24 MB | **11.3×** |
+| (uncompressed token vectors would be 128-dim fp32 × 22,338 ≈ 11.4 MB) | — | ~57× |
+
+ColBERT v2's residual compression is what makes this workable at all — it cut the naive ~57× token-level cost down to 11.3× here. On a small corpus that's megabytes and irrelevant; at 1M documents it's the difference between ~0.5 GB and ~50+ GB of index.
+
+**Would I deploy this in production?** On these measurements ColBERT matched the hybrid+rerank pipeline's quality in a single stage — but it never beat plain hybrid on recall@5, and it costs ~11× the index storage plus a second model-serving stack, so for this corpus I'd ship hybrid(+rerank) and reach for ColBERT only when a corpus is small-but-high-value and the reranker's per-query latency (not storage) is the binding constraint.
+
+### Running it
+
+ColBERT lives in its own venv (`venv-colbert`) because colbert-ai needs transformers 4.x while the main stack is on 5.x — and runs as a small HTTP sidecar the pipeline calls:
+
+```bash
+# one-time setup
+python3.14 -m venv venv-colbert
+./venv-colbert/bin/pip install -r colbert_ext/requirements.txt
+./venv-colbert/bin/pip install --no-deps "ragatouille==0.0.9.post2"
+
+# build the PLAID index (2 papers, ~2 min on CPU)
+PATH="$PWD/venv-colbert/bin:$PATH" ./venv-colbert/bin/python colbert_ext/build_index.py
+
+# start the sidecar (port 8010), then query with mode=colbert
+./colbert_ext/run_service.sh &
+curl -s -X POST http://localhost:8000/query -H "Content-Type: application/json" \
+  -d '{"question": "How is scaled dot-product attention computed?", "mode": "colbert", "rerank": false}'
 ```
-Main app (Py 3.14)              ColBERT sidecar (Py 3.12)
-─────────────────────           ─────────────────────────
-POST /query                ────▶ POST :8001/search
-mode=colbert       HTTP          ragatouille → PLAID index
-                                 (.ragatouille/colbert/indexes/)
+
+`colbert_ext/compat.py` stubs two RAGatouille dependencies that can't exist on Python 3.14 (`voyager`, legacy `langchain` 0.x) — both are only touched on training paths this project never uses; the retrieval path (colbert-ai + faiss) is fully real.
+
+### Eval: ColBERT vs the other configs
+
+The comparison runs on the 20 labeled questions covering the 2 indexed papers (`eval_data/qa_set_colbert.yaml`), with the non-ColBERT configs restricted to the same 2 papers (`papers:` filter) so recall is apples-to-apples:
+
+```bash
+./colbert_ext/run_service.sh &   # sidecar must be up
+python eval.py --compare eval_data/configs/baseline_2p.yaml eval_data/configs/hybrid_2p.yaml \
+  eval_data/configs/hybrid_rerank_2p.yaml eval_data/configs/colbert.yaml \
+  --qa-set eval_data/qa_set_colbert.yaml
 ```
 
-The sidecar exists because RAGatouille's `voyager` dep has no Python 3.14 wheels. Rather than downgrade the whole stack, we isolate ColBERT in its own venv and HTTP-call it from the main app. Full setup in [`colbert_server/README.md`](colbert_server/README.md).
+Retrieval metrics on the 20-question subset (deterministic, free):
 
-### When would this be worth deploying in production?
+| metric | baseline_2p | hybrid_2p | hybrid_rerank_2p | colbert |
+|---|---|---|---|---|
+| recall@1 | 0.250 | 0.225 | 0.250 | 0.250 |
+| recall@3 | 0.450 | 0.475 | 0.425 | **0.475** |
+| recall@5 | 0.500 | **0.650** | 0.550 | 0.550 |
+| mrr | 0.443 | 0.455 | **0.489** | 0.487 |
 
-When (a) recall on exact-phrase or rare-term queries matters more than index storage cost, and (b) you can amortize the 100× storage hit because your corpus is small or your hardware is cheap. For a 100K-chunk corpus that's roughly the difference between 150MB and 15GB of index — still trivial. At 100M chunks (15TB) it stops being trivial. Most production RAG stays on bi-encoders + reranker (our SP4 setup) because that gets ~80% of the quality at 1% of the storage; ColBERT shines when those last 20% matter and budget allows.
+Generation metrics on the 10 attention-paper questions (RAGAS, **mean ± std over 3 runs**; generation + judge on local `qwen3-4b:latest` — the same judge family the SP5 calibration validated at 90% agreement):
 
-<!-- TODO: paste measured ColBERT index size (du -sh .ragatouille/) here after build -->
+| metric | baseline_2p | hybrid_2p | hybrid_rerank_2p | colbert |
+|---|---|---|---|---|
+| recall@5 (this subset) | 0.650 | **0.850** | 0.650 | 0.750 |
+| faithfulness | 0.793 ± 0.000 | **0.875 ± 0.000** | 0.850 ± 0.000 | 0.800 ± 0.000 |
+| answer_relevancy | 0.834 ± 0.001 | **0.842 ± 0.000** | 0.743 ± 0.002 | 0.753 ± 0.003 |
+
+(A single-run pass with a Groq `llama-3.1-8b-instant` judge produced visibly different absolute scores *and* a different faithfulness ranking — e.g. it scored baseline 0.917 where the local judge says 0.793. Same pipeline, same answers, different judge. That judge-sensitivity is exactly why SP5's calibration step exists, and why the calibrated-judge table above is the one to trust.)
+
+What the numbers say:
+
+- **ColBERT as a *single-stage* retriever matches or beats the two-stage hybrid+cross-encoder pipeline here** (recall@5 0.550 vs 0.550, MRR 0.487 vs 0.489 on 20 questions; 0.750 vs 0.650 recall@5 on the attention subset) — the "approaches cross-encoder quality without a second stage" claim from the ColBERT paper, reproduced on a tiny corpus.
+- **Plain hybrid (BM25 + vector + RRF) still wins recall@5** — token-level semantic matching doesn't replace exact keyword matching; they're complementary signals.
+- **Under the calibrated judge, faithfulness loosely tracks retrieval quality** (hybrid 0.875 at recall@5 0.850, baseline 0.793 at 0.650) — better chunks give the model less reason to drift off-context. But remember the SP5 lesson: faithfulness measures groundedness in whatever was retrieved, not factual correctness.
+- Caveats, honestly: 10 questions per cell is a small sample, and the judge calibration (90% agreement) was measured for faithfulness on this paper's questions — answer_relevancy is unshadowed. The ±0.00x stds say the judge is repeatable, not that it's right.
+
+Two operational gotchas discovered on the way (both fixed in `evals/ragas_runner.py`): ragas 0.4.x hard-imports a module deleted from langchain-community 1.x (stubbed), and RAGAS `answer_relevancy` requests `n=3` completions per call, which Groq's API rejects outright — `strictness` is dropped to 1 for Groq judges, or every row silently NaNs.
 
 ## Evaluation pipeline (SP5)
 

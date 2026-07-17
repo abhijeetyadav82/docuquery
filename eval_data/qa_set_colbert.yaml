@@ -1,0 +1,244 @@
+# SP7 QA subset — the 20 labeled questions whose papers are in the ColBERT
+# index (attention_is_all_you_need, dpr_dense_passage_retrieval).
+# Derived from qa_set.yaml — do not edit here; regenerate if qa_set changes.
+
+questions:
+- id: Q01
+  question: How is scaled dot-product attention computed in the Transformer?
+  ground_truth_answer: 'Scaled dot-product attention computes Attention(Q,K,V) = softmax(QK^T / √dk)·V:
+    the dot products of the query with all keys are divided by √dk, passed through a softmax to obtain
+    weights, and used to take a weighted sum of the values V.
+
+    '
+  gold_chunk_ids:
+  - 1654
+  - 1655
+  papers:
+  - attention_is_all_you_need
+- id: Q02
+  question: Why does the Transformer scale the dot products by 1/√dk?
+  ground_truth_answer: 'For large dk the dot products grow large in magnitude, pushing the softmax into
+    regions where it has extremely small gradients. Dividing by √dk counteracts this effect and keeps
+    gradients stable during training.
+
+    '
+  gold_chunk_ids:
+  - 1656
+  papers:
+  - attention_is_all_you_need
+- id: Q03
+  question: What does multi-head attention let the model do that a single attention head cannot?
+  ground_truth_answer: 'Multi-head attention runs several scaled-dot-product attention layers in parallel
+    (the base model uses h = 8 heads). Projecting Q, K, and V into multiple lower-dimensional subspaces
+    lets the model jointly attend to information from different representation subspaces at different
+    positions, which a single head, being averaged, cannot.
+
+    '
+  gold_chunk_ids:
+  - 1658
+  papers:
+  - attention_is_all_you_need
+- id: Q04
+  question: What are the two sub-layers in each encoder layer of the Transformer?
+  ground_truth_answer: 'Each encoder layer has two sub-layers: a multi-head self-attention mechanism and
+    a position-wise fully-connected feed-forward network. A residual connection wraps each sub-layer,
+    followed by layer normalization, and all sub-layers output dimension dmodel = 512.
+
+    '
+  gold_chunk_ids:
+  - 1651
+  - 1652
+  papers:
+  - attention_is_all_you_need
+- id: Q05
+  question: How does the Transformer inject information about token order?
+  ground_truth_answer: 'Because it has no recurrence or convolution, the Transformer adds positional encodings
+    to the input embeddings. It uses fixed sinusoidal encodings (sine and cosine functions of different
+    frequencies) with the same dimension dmodel as the embeddings, so the two can be summed.
+
+    '
+  gold_chunk_ids:
+  - 1663
+  - 1664
+  papers:
+  - attention_is_all_you_need
+- id: Q06
+  question: What is the inner-layer dimensionality of the Transformer's feed-forward network?
+  ground_truth_answer: 'The position-wise feed-forward network has inner-layer dimensionality d_ff = 2048,
+    with input and output dimensionality dmodel = 512.
+
+    '
+  gold_chunk_ids:
+  - 1661
+  papers:
+  - attention_is_all_you_need
+- id: Q07
+  question: What optimizer and learning-rate schedule were used to train the Transformer?
+  ground_truth_answer: 'The model is trained with the Adam optimizer (β1 = 0.9, β2 = 0.98, ε = 1e-9) and
+    a custom schedule: the learning rate increases linearly for the first warmup_steps = 4000 steps, then
+    decreases proportionally to the inverse square root of the step number.
+
+    '
+  gold_chunk_ids:
+  - 1670
+  - 1671
+  papers:
+  - attention_is_all_you_need
+- id: Q08
+  question: What regularization techniques does the Transformer use during training?
+  ground_truth_answer: 'It applies residual dropout — dropout on the output of each sub-layer and on the
+    sums of the embeddings and positional encodings, at rate Pdrop = 0.1 for the base model — together
+    with label smoothing of value ε_ls = 0.1.
+
+    '
+  gold_chunk_ids:
+  - 1671
+  - 1673
+  papers:
+  - attention_is_all_you_need
+- id: Q09
+  question: What BLEU score did the big Transformer achieve on WMT 2014 English-to-German?
+  ground_truth_answer: 'The big Transformer reached 28.4 BLEU on the WMT 2014 English-to-German task,
+    a new state of the art (and 41.8 BLEU on English-to-French), at a fraction of the training cost of
+    previous models.
+
+    '
+  gold_chunk_ids:
+  - 1642
+  - 1672
+  papers:
+  - attention_is_all_you_need
+- id: Q10
+  question: Why does self-attention have an advantage over recurrence for long-range dependencies?
+  ground_truth_answer: 'In self-attention every position connects to every other position with O(1) sequential
+    operations and a maximum path length of O(1), whereas recurrence needs O(n) sequential steps. The
+    shorter path length between any two positions makes it easier to learn long-range dependencies.
+
+    '
+  gold_chunk_ids:
+  - 1662
+  papers:
+  - attention_is_all_you_need
+- id: Q41
+  question: What architecture does DPR use to encode questions and passages?
+  ground_truth_answer: 'DPR uses a dual-encoder (bi-encoder) architecture: two independent BERT-base encoders,
+    one for questions (EQ) and one for passages (EP). Each encoder maps its input to a dense d-dimensional
+    vector; relevance is scored as the dot product of the two vectors. The encoders are trained separately
+    from each other.
+
+    '
+  gold_chunk_ids:
+  - 1700
+  - 1707
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q42
+  question: How does DPR measure similarity between a question and a passage at retrieval time?
+  ground_truth_answer: 'DPR defines similarity as the inner product (dot product) of the question embedding
+    EQ(q) and the passage embedding EP(p): sim(q,p) = EQ(q)^T · EP(p). At run time the question is encoded
+    and the top-k passages with the highest dot products are returned via FAISS.
+
+    '
+  gold_chunk_ids:
+  - 1707
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q43
+  question: What is the in-batch negatives training trick used in DPR?
+  ground_truth_answer: 'In-batch negatives reuses passages paired with other questions in the same mini-batch
+    as negatives for the current question. This means each question gets (batch_size - 1) free negatives
+    without extra encoding, greatly increasing the effective number of negatives without increasing memory
+    or compute proportionally.
+
+    '
+  gold_chunk_ids:
+  - 1711
+  - 1713
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q44
+  question: By how much does DPR outperform BM25 on top-20 passage retrieval accuracy?
+  ground_truth_answer: 'DPR outperforms a strong Lucene-BM25 baseline by 9–19 percentage points absolute
+    in top-20 passage retrieval accuracy across multiple open-domain QA datasets (Natural Questions, TriviaQA,
+    WebQuestions, CuratedTREC, SQuAD).
+
+    '
+  gold_chunk_ids:
+  - 1694
+  - 1695
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q45
+  question: What top-k retrieval metric does the DPR paper use as its primary evaluation?
+  ground_truth_answer: 'The paper uses top-20 passage retrieval accuracy as the primary metric: whether
+    the correct answer passage appears in the top-20 passages returned by the retriever. It also reports
+    top-5 and top-100 accuracy for comparison.
+
+    '
+  gold_chunk_ids:
+  - 1694
+  - 1695
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q46
+  question: How does DPR index passages for fast retrieval at scale?
+  ground_truth_answer: 'All Wikipedia passages are pre-encoded with the passage encoder and indexed offline
+    using FAISS, an efficient library for similarity search over dense vectors. At query time, the question
+    vector is used to search the FAISS index via maximum inner product search, returning the top-k passages
+    in milliseconds.
+
+    '
+  gold_chunk_ids:
+  - 1708
+  - 1709
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q47
+  question: How are Wikipedia passages segmented for use as DPR retrieval units?
+  ground_truth_answer: 'Wikipedia articles are split into disjoint text blocks of 100 words each, serving
+    as the basic retrieval unit. Tables, infoboxes, lists, and disambiguation pages are excluded. This
+    gives approximately 21 million passages from the full Wikipedia dump.
+
+    '
+  gold_chunk_ids:
+  - 1713
+  - 1714
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q48
+  question: How many training examples does DPR need to surpass BM25?
+  ground_truth_answer: 'DPR surpasses BM25 with as few as 1,000 training examples on some datasets, demonstrating
+    high sample efficiency. Performance continues to improve with more examples, but the dense retriever
+    achieves competitive retrieval accuracy with far less data than might be expected.
+
+    '
+  gold_chunk_ids:
+  - 1722
+  - 1724
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q49
+  question: What end-to-end QA metric does the DPR paper report for its reader model?
+  ground_truth_answer: 'The paper reports exact match (EM) score: whether the model''s predicted answer
+    string exactly matches the gold answer (after normalization). DPR-based end-to-end systems establish
+    new state-of-the-art EM scores on Natural Questions, TriviaQA, and WebQuestions.
+
+    '
+  gold_chunk_ids:
+  - 1696
+  - 1735
+  papers:
+  - dpr_dense_passage_retrieval
+- id: Q50
+  question: Why is dense retrieval complementary to sparse retrieval methods like BM25?
+  ground_truth_answer: 'BM25 relies on exact term overlap and cannot handle synonyms or paraphrases that
+    share no tokens. Dense retrieval encodes semantic meaning into continuous vectors, so synonyms and
+    paraphrases that consist of entirely different tokens can still be mapped to nearby vectors. The two
+    approaches are complementary: BM25 excels at lexical precision, dense retrieval at semantic recall.
+
+    '
+  gold_chunk_ids:
+  - 1696
+  - 1697
+  papers:
+  - dpr_dense_passage_retrieval
