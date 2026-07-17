@@ -492,20 +492,22 @@ Retrieval metrics on the 20-question subset (deterministic, free):
 | recall@5 | 0.500 | **0.650** | 0.550 | 0.550 |
 | mrr | 0.443 | 0.455 | **0.489** | 0.487 |
 
-Generation metrics on the 10 attention-paper questions (RAGAS, 1 run — free-tier token budget; generation + judge on `llama-3.1-8b-instant` because a RAGAS run does not fit inside llama-3.3-70b's 100k-token free daily cap):
+Generation metrics on the 10 attention-paper questions (RAGAS, **mean ± std over 3 runs**; generation + judge on local `qwen3-4b:latest` — the same judge family the SP5 calibration validated at 90% agreement):
 
 | metric | baseline_2p | hybrid_2p | hybrid_rerank_2p | colbert |
 |---|---|---|---|---|
 | recall@5 (this subset) | 0.650 | **0.850** | 0.650 | 0.750 |
-| faithfulness | 0.917 | **0.925** | 0.869 | 0.908 |
-| answer_relevancy | **0.965** | 0.921 | 0.922 | 0.939 |
+| faithfulness | 0.793 ± 0.000 | **0.875 ± 0.000** | 0.850 ± 0.000 | 0.800 ± 0.000 |
+| answer_relevancy | 0.834 ± 0.001 | **0.842 ± 0.000** | 0.743 ± 0.002 | 0.753 ± 0.003 |
+
+(A single-run pass with a Groq `llama-3.1-8b-instant` judge produced visibly different absolute scores *and* a different faithfulness ranking — e.g. it scored baseline 0.917 where the local judge says 0.793. Same pipeline, same answers, different judge. That judge-sensitivity is exactly why SP5's calibration step exists, and why the calibrated-judge table above is the one to trust.)
 
 What the numbers say:
 
 - **ColBERT as a *single-stage* retriever matches or beats the two-stage hybrid+cross-encoder pipeline here** (recall@5 0.550 vs 0.550, MRR 0.487 vs 0.489 on 20 questions; 0.750 vs 0.650 recall@5 on the attention subset) — the "approaches cross-encoder quality without a second stage" claim from the ColBERT paper, reproduced on a tiny corpus.
 - **Plain hybrid (BM25 + vector + RRF) still wins recall@5** — token-level semantic matching doesn't replace exact keyword matching; they're complementary signals.
-- **Faithfulness is flat (~0.87–0.93) across all four configs** — consistent with the SP5 finding that faithfulness measures groundedness in whatever was retrieved, not whether the right thing was retrieved.
-- Caveats, honestly: 1 RAGAS run (not mean±std of 3), an 8B judge that is *not* the SP5-calibrated one, and single-digit question counts per cell. The retrieval table is the trustworthy one; the generation table is directional.
+- **Under the calibrated judge, faithfulness loosely tracks retrieval quality** (hybrid 0.875 at recall@5 0.850, baseline 0.793 at 0.650) — better chunks give the model less reason to drift off-context. But remember the SP5 lesson: faithfulness measures groundedness in whatever was retrieved, not factual correctness.
+- Caveats, honestly: 10 questions per cell is a small sample, and the judge calibration (90% agreement) was measured for faithfulness on this paper's questions — answer_relevancy is unshadowed. The ±0.00x stds say the judge is repeatable, not that it's right.
 
 Two operational gotchas discovered on the way (both fixed in `evals/ragas_runner.py`): ragas 0.4.x hard-imports a module deleted from langchain-community 1.x (stubbed), and RAGAS `answer_relevancy` requests `n=3` completions per call, which Groq's API rejects outright — `strictness` is dropped to 1 for Groq judges, or every row silently NaNs.
 
