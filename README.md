@@ -301,7 +301,7 @@ docuquery/
 ├── evals/                  # SP5: eval package (retrieval metrics, RAGAS, report)
 ├── eval.py                 # SP5: CLI — python eval.py --config eval_data/configs/baseline.yaml
 ├── eval_data/
-│   ├── qa_set.yaml         # SP5: labeled QA set (you fill this in — 50 questions)
+│   ├── qa_set.yaml         # SP5: labeled QA set — 50 questions with gold chunk ids
 │   ├── qa_set_colbert.yaml # SP7: the 20-question subset covering the 2 ColBERT-indexed papers
 │   └── configs/            # SP5: baseline / hybrid / hybrid_rerank; SP7: *_2p.yaml + colbert.yaml
 ├── colbert_ext/             # SP7: ColBERT sidecar (own venv — see colbert_ext/requirements.txt)
@@ -364,7 +364,7 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 | 2 | Chunking experimentation (fixed / recursive / semantic) | ✅ Done |
 | 3 | Hybrid search (BM25 + vector + RRF) | ✅ Done |
 | 4 | Reranking (bge-reranker-base) | ✅ Done |
-| 5 | Evaluation pipeline (RAGAS + calibrated judge) | 🚧 Scaffolding done; labels pending |
+| 5 | Evaluation pipeline (RAGAS + calibrated judge) | ✅ Done — judge calibrated to 90% agreement; faithfulness 0.953 ± 0.002 (50 Q × 3 runs) |
 | 6 | Production polish (streaming, citations, Redis cache, prompt versioning) | ✅ Done |
 | 7 | ColBERT v2 via RAGatouille | ✅ Done (isolated venv + sidecar; see below) |
 
@@ -373,7 +373,7 @@ It doesn't — it caches to `~/.cache/huggingface/` after the first download.
 ### Streaming
 The new `/query/stream` endpoint streams tokens via SSE as Groq generates them. The `final` event delivers `cited_ids` and `invalid_citations` after generation completes.
 
-<!-- TODO: paste streaming-demo.gif here once recorded with asciinema or VHS -->
+Try it: `curl -N -X POST localhost:8000/query/stream -H "Content-Type: application/json" -d '{"question": "What is LoRA?"}'`
 
 ### Citations with hallucination detection
 - Each retrieved chunk gets a `citation_id` (1-indexed) included in the prompt.
@@ -392,16 +392,12 @@ Two independent caches:
 
 Both degrade to a `NullCache` if Redis is down — the server keeps working, just without caching. Inspect hit rate via `GET /stats`.
 
-<!-- TODO: paste cache-hit-rate chart here once you've collected enough queries -->
-
 ### Prompt versioning
 The active prompt template lives at `prompts/answer_v1.txt`. On import, `app/prompts.py` hashes the file (SHA-256, first 12 chars) and exposes `PROMPT_VERSION = "answer_v1@<hash>"`. Every `/query` response and every `eval.py` report header includes this string — if you change the prompt and re-run benchmarks, you'll know immediately whether numbers came from the same prompt or different ones.
 
 To roll a new version: save the new template as `prompts/answer_v2.txt`, change `ACTIVE_VERSION` in `app/prompts.py`. Old versions stay on disk for diffing in git.
 
 ### Architecture diagram
-
-<!-- TODO: replace this ASCII version with a draw.io export once shipped publicly -->
 
 ```
               ┌─────────────────────────┐
@@ -533,7 +529,17 @@ Reports land in `eval_reports/<config_name>_<timestamp>.md` (gitignored).
 1. **Label 50 questions** in `eval_data/qa_set.yaml` — questions, ground-truth answers, and `gold_chunk_ids` (the chunk IDs in the database that actually contain the answer; find them via SQL on the `chunks` table). Format is documented at the top of the template file.
 2. **Run a config**: `python eval.py --config eval_data/configs/baseline.yaml --runs 3` — RAGAS is non-deterministic, so 3 runs gives you mean ± std.
 3. **Compare**: `python eval.py --compare eval_data/configs/*.yaml --runs 3` produces a single table with baseline / +hybrid / +hybrid+rerank side-by-side.
-4. **Calibrate** (commit B, pending): review predicted answers, write pass/fail + critique labels per config, iterate the RAGAS judge prompt until agreement >90%.
+4. **Calibrate** (critique-shadowing, per Hamel Husain): `python eval.py --calibrate --config <cfg> --limit 10` dumps each question's answer + judge faithfulness score with a blank `human_pass`; fill the labels, then `python eval.py --agreement <labels.yaml>` reports judge↔human agreement.
+
+### Results
+
+| What | Number |
+|---|---|
+| Judge↔human agreement (faithfulness, threshold 0.5) | **90%** (9/10, one too-lenient case) |
+| Faithfulness, 50 Q × 3 runs (calibrated local judge) | **0.953 ± 0.002** |
+| Answer relevancy, same run | 0.845 ± 0.003 |
+
+Full calibration write-up — including the finding that a factually-wrong answer scored faithfulness 1.0 because *faithfulness measures groundedness, not correctness* — in [`eval_reports/calibration_faithfulness.md`](eval_reports/calibration_faithfulness.md).
 
 ### Judge LLM
 
@@ -541,5 +547,10 @@ Configurable in each config YAML:
 
 | `judge_provider` | LLM used | Cost | Notes |
 |---|---|---|---|
-| `groq` (default) | `llama-3.3-70b-versatile` | Free | Reuses `GROQ_API_KEY` from `.env` |
+| `groq` (default) | `llama-3.3-70b-versatile` | Free | Reuses `GROQ_API_KEY` from `.env`; free tier caps at 100k tokens/day — too small for a full RAGAS run |
 | `openai` | `gpt-4o-mini` | Paid | Set `OPENAI_API_KEY`; spec's recommended judge |
+| `local` | any OpenAI-compatible server (e.g. Ollama) | Free | Set `LLM_BASE_URL` (+ `--judge-provider local --judge-model <id>`); what the committed results used |
+
+## License
+
+[MIT](LICENSE)
